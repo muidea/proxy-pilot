@@ -467,27 +467,40 @@ impl App {
                 self.ui.share.selected_node_idx = 0;
             }
             let selected = &batch.nodes[self.ui.share.selected_node_idx];
-            ui.horizontal_wrapped(|ui| {
-                ui.label("选择节点");
-                egui::ComboBox::from_id_salt("share-node-picker")
-                    .selected_text(format!("{} ({})", selected.name, selected.protocol))
-                    .show_ui(ui, |ui| {
-                        for (i, node) in batch.nodes.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut self.ui.share.selected_node_idx,
-                                i,
-                                format!("{} ({})", node.name, node.protocol),
-                            );
-                        }
-                    });
-                if primary(ui, "复制此节点链接", true) {
-                    ui.ctx().copy_text(selected.uri.clone());
-                    self.ui.share.feedback = Some((
-                        false,
-                        format!("已复制节点「{}」的分享链接。", selected.name),
-                    ));
-                }
-            });
+            let copy_node_btn_w = crate::widgets::measure_button_width(ui, "复制此节点链接", true);
+            crate::widgets::responsive_input_row(
+                ui,
+                self,
+                Some("选择节点"),
+                copy_node_btn_w,
+                160.0,
+                |ui, app, combo_w| {
+                    crate::widgets::exact_width_combo_box(
+                        ui,
+                        "share-node-picker",
+                        combo_w,
+                        format!("{} ({})", selected.name, selected.protocol),
+                        |ui| {
+                            for (i, node) in batch.nodes.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut app.ui.share.selected_node_idx,
+                                    i,
+                                    format!("{} ({})", node.name, node.protocol),
+                                );
+                            }
+                        },
+                    );
+                },
+                |ui, app| {
+                    if primary(ui, "复制此节点链接", true) {
+                        ui.ctx().copy_text(selected.uri.clone());
+                        app.ui.share.feedback = Some((
+                            false,
+                            format!("已复制节点「{}」的分享链接。", selected.name),
+                        ));
+                    }
+                },
+            );
 
             if !selected.warnings.is_empty() {
                 ui.add_space(4.0);
@@ -525,7 +538,9 @@ impl App {
 
             if wide {
                 ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
+                    let qr_col_w = 220.0_f32.min(ui.available_width() * 0.42);
+                    ui.allocate_ui(egui::vec2(qr_col_w, 0.0), |ui| {
+                        ui.set_max_width(qr_col_w);
                         show_qr(ui);
                     });
                     ui.add_space(8.0);
@@ -640,21 +655,58 @@ impl App {
             "使用口令加密（Argon2id + AES-256-GCM，推荐聊天工具传输时开启）",
         );
         if self.ui.share.use_passphrase {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("加密口令");
-                ui.add(
-                    singleline(&mut self.ui.share.passphrase, 200.0)
-                        .password(!self.ui.share.show_passphrase)
-                        .hint_text("输入口令"),
+            let gap = ui.spacing().item_spacing.x;
+            let fixed = crate::widgets::measure_label_width(ui, "加密口令")
+                + gap * 2.0
+                + crate::widgets::measure_label_width(ui, "确认口令")
+                + gap * 2.0
+                + crate::widgets::measure_checkbox_width(ui, "显示口令");
+            let pass_w = (ui.available_width() - fixed) * 0.5;
+            if pass_w >= 130.0 {
+                ui.horizontal(|ui| {
+                    ui.label("加密口令");
+                    ui.add(
+                        singleline(&mut self.ui.share.passphrase, pass_w)
+                            .password(!self.ui.share.show_passphrase)
+                            .hint_text("输入口令"),
+                    );
+                    ui.label("确认口令");
+                    ui.add(
+                        singleline(&mut self.ui.share.passphrase_confirm, pass_w)
+                            .password(!self.ui.share.show_passphrase)
+                            .hint_text("再次输入"),
+                    );
+                    ui.checkbox(&mut self.ui.share.show_passphrase, "显示口令");
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("加密口令");
+                    let w = ui.available_width().max(80.0);
+                    ui.add(
+                        singleline(&mut self.ui.share.passphrase, w)
+                            .password(!self.ui.share.show_passphrase)
+                            .hint_text("输入口令"),
+                    );
+                });
+                let show_w = crate::widgets::measure_checkbox_width(ui, "显示口令");
+                crate::widgets::responsive_input_row(
+                    ui,
+                    &mut self.ui.share,
+                    Some("确认口令"),
+                    show_w,
+                    120.0,
+                    |ui, share, w| {
+                        ui.add(
+                            singleline(&mut share.passphrase_confirm, w)
+                                .password(!share.show_passphrase)
+                                .hint_text("再次输入"),
+                        );
+                    },
+                    |ui, share| {
+                        ui.checkbox(&mut share.show_passphrase, "显示口令");
+                    },
                 );
-                ui.label("确认口令");
-                ui.add(
-                    singleline(&mut self.ui.share.passphrase_confirm, 200.0)
-                        .password(!self.ui.share.show_passphrase)
-                        .hint_text("再次输入"),
-                );
-                ui.checkbox(&mut self.ui.share.show_passphrase, "显示口令");
-            });
+            }
             if self.ui.share.passphrase.is_empty() {
                 ui.colored_label(ui.visuals().warn_fg_color, "请输入非空加密口令。");
             } else if self.ui.share.passphrase != self.ui.share.passphrase_confirm {
@@ -921,37 +973,61 @@ impl App {
                     .weak(),
                 );
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("解密口令");
-                    let resp = ui.add(
-                        singleline(&mut self.ui.bundle_import.decrypt_passphrase, 220.0)
-                            .password(!self.ui.bundle_import.show_passphrase)
-                            .hint_text("输入导出时设置的口令"),
-                    );
-                    ui.checkbox(&mut self.ui.bundle_import.show_passphrase, "显示口令");
-                    let submit = primary(
-                        ui,
-                        "解密并预览",
-                        !self.ui.bundle_import.decrypt_passphrase.is_empty(),
-                    ) || (resp.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && !self.ui.bundle_import.decrypt_passphrase.is_empty());
-                    if submit {
-                        match decrypt_bundle(&env, &self.ui.bundle_import.decrypt_passphrase) {
-                            Ok(payload) => {
-                                self.ui.bundle_import.decrypt_passphrase.clear();
-                                self.ui.bundle_import.show_passphrase = false;
-                                self.accept_decoded_bundle_payload(payload);
-                            }
-                            Err(err) => {
-                                self.ui.bundle_import.error = Some(err.message);
-                            }
+                let gap = ui.spacing().item_spacing.x;
+                let trail_w = crate::widgets::measure_checkbox_width(ui, "显示口令")
+                    + gap
+                    + crate::widgets::measure_button_width(ui, "解密并预览", true)
+                    + gap
+                    + crate::widgets::measure_button_width(ui, "返回普通导入", false);
+                let mut enter_submit = false;
+                let mut clicked_submit = false;
+                let mut clicked_back = false;
+                let mut decrypt_state = (
+                    &mut self.ui.bundle_import,
+                    &mut enter_submit,
+                    &mut clicked_submit,
+                    &mut clicked_back,
+                );
+                crate::widgets::responsive_input_row(
+                    ui,
+                    &mut decrypt_state,
+                    Some("解密口令"),
+                    trail_w,
+                    160.0,
+                    |ui, (bi, enter_submit, _, _), pass_w| {
+                        let resp = ui.add(
+                            singleline(&mut bi.decrypt_passphrase, pass_w)
+                                .password(!bi.show_passphrase)
+                                .hint_text("输入导出时设置的口令"),
+                        );
+                        **enter_submit = resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !bi.decrypt_passphrase.is_empty();
+                    },
+                    |ui, (bi, _, clicked_submit, clicked_back)| {
+                        ui.checkbox(&mut bi.show_passphrase, "显示口令");
+                        **clicked_submit =
+                            primary(ui, "解密并预览", !bi.decrypt_passphrase.is_empty());
+                        if ui.button("返回普通导入").clicked() {
+                            **clicked_back = true;
+                        }
+                    },
+                );
+                if clicked_submit || enter_submit {
+                    match decrypt_bundle(&env, &self.ui.bundle_import.decrypt_passphrase) {
+                        Ok(payload) => {
+                            self.ui.bundle_import.decrypt_passphrase.clear();
+                            self.ui.bundle_import.show_passphrase = false;
+                            self.accept_decoded_bundle_payload(payload);
+                        }
+                        Err(err) => {
+                            self.ui.bundle_import.error = Some(err.message);
                         }
                     }
-                    if ui.button("返回普通导入").clicked() {
-                        self.ui.bundle_import.clear_secrets();
-                    }
-                });
+                }
+                if clicked_back {
+                    self.ui.bundle_import.clear_secrets();
+                }
                 if let Some(err) = &self.ui.bundle_import.error {
                     ui.add_space(4.0);
                     ui.colored_label(ui.visuals().error_fg_color, err);
@@ -1101,11 +1177,15 @@ impl App {
                         BundleSshHostResolution::Skip => 3usize,
                     };
                     let prev_tag = mode_tag;
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.label("处理方式");
-                        egui::ComboBox::from_id_salt(("bundle-ssh-mode", &host.ref_id))
-                            .selected_text(res.mode_label())
-                            .show_ui(ui, |ui| {
+                        let combo_w = ui.available_width().min(220.0);
+                        crate::widgets::exact_width_combo_box(
+                            ui,
+                            ("bundle-ssh-mode", &host.ref_id),
+                            combo_w,
+                            res.mode_label(),
+                            |ui| {
                                 if !self.ui.ssh_state.hosts.is_empty() {
                                     ui.selectable_value(&mut mode_tag, 0, "复用已有跳板机");
                                 }
@@ -1114,7 +1194,8 @@ impl App {
                                 }
                                 ui.selectable_value(&mut mode_tag, 2, "新建并保存凭证");
                                 ui.selectable_value(&mut mode_tag, 3, "跳过此跳板机");
-                            });
+                            },
+                        );
                     });
                     if mode_tag != prev_tag {
                         let hint = host.credential_hint.as_ref();
@@ -1160,9 +1241,13 @@ impl App {
                                 .find(|h| h.id == *host_id)
                                 .map(|h| format!("{} ({}:{})", h.name, h.host, h.port))
                                 .unwrap_or_else(|| "请选择已有跳板机".into());
-                            egui::ComboBox::from_id_salt(("bundle-ssh-reuse", &host.ref_id))
-                                .selected_text(selected_label)
-                                .show_ui(ui, |ui| {
+                            let combo_w = ui.available_width().min(420.0);
+                            crate::widgets::exact_width_combo_box(
+                                ui,
+                                ("bundle-ssh-reuse", &host.ref_id),
+                                combo_w,
+                                selected_label,
+                                |ui| {
                                     for h in &self.ui.ssh_state.hosts {
                                         ui.selectable_value(
                                             host_id,
@@ -1170,7 +1255,8 @@ impl App {
                                             format!("{} ({}:{})", h.name, h.host, h.port),
                                         );
                                     }
-                                });
+                                },
+                            );
                             if !self.ui.ssh_state.hosts.iter().any(|h| h.id == *host_id) {
                                 ssh_valid = false;
                             }
@@ -1184,9 +1270,13 @@ impl App {
                                 .find(|c| c.id == *cred_id)
                                 .map(|c| format!("{} ({})", c.name, c.username))
                                 .unwrap_or_else(|| "请选择已有凭证".into());
-                            egui::ComboBox::from_id_salt(("bundle-ssh-bind", &host.ref_id))
-                                .selected_text(selected_label)
-                                .show_ui(ui, |ui| {
+                            let combo_w = ui.available_width().min(420.0);
+                            crate::widgets::exact_width_combo_box(
+                                ui,
+                                ("bundle-ssh-bind", &host.ref_id),
+                                combo_w,
+                                selected_label,
+                                |ui| {
                                     for c in &self.ui.ssh_state.credentials {
                                         ui.selectable_value(
                                             cred_id,
@@ -1194,7 +1284,8 @@ impl App {
                                             format!("{} ({})", c.name, c.username),
                                         );
                                     }
-                                });
+                                },
+                            );
                             if !self
                                 .ui
                                 .ssh_state
@@ -1214,25 +1305,115 @@ impl App {
                             passphrase,
                             show_secret,
                         } => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("凭证名称");
-                                ui.add(singleline(name, 140.0).hint_text("留空自动命名"));
-                                ui.label("账号");
-                                ui.add(singleline(username, 120.0).hint_text("如 ops"));
-                                ui.selectable_value(auth_kind, SshAuthKind::Password, "密码");
-                                ui.selectable_value(auth_kind, SshAuthKind::PrivateKey, "私钥");
-                            });
+                            let gap = ui.spacing().item_spacing.x;
+                            let auth_pw_w = crate::widgets::measure_button_width(ui, "密码", false);
+                            let auth_pk_w = crate::widgets::measure_button_width(ui, "私钥", false);
+                            let fixed_both = crate::widgets::measure_label_width(ui, "凭证名称")
+                                + gap * 2.0
+                                + crate::widgets::measure_label_width(ui, "账号")
+                                + gap * 2.0
+                                + auth_pw_w
+                                + gap
+                                + auth_pk_w
+                                + 20.0;
+                            let flex_each = (ui.available_width() - fixed_both) * 0.5;
+                            if flex_each >= 110.0 {
+                                ui.horizontal(|ui| {
+                                    ui.label("凭证名称");
+                                    ui.add(
+                                        singleline(name, (flex_each + 10.0).min(180.0))
+                                            .hint_text("留空自动命名"),
+                                    );
+                                    ui.label("账号");
+                                    ui.add(
+                                        singleline(username, (flex_each - 10.0).max(110.0))
+                                            .hint_text("如 ops"),
+                                    );
+                                    if crate::widgets::seg_button(
+                                        ui,
+                                        "密码",
+                                        *auth_kind == SshAuthKind::Password,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *auth_kind = SshAuthKind::Password;
+                                    }
+                                    if crate::widgets::seg_button(
+                                        ui,
+                                        "私钥",
+                                        *auth_kind == SshAuthKind::PrivateKey,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *auth_kind = SshAuthKind::PrivateKey;
+                                    }
+                                });
+                            } else {
+                                let user_w = 110.0;
+                                let user_trail_w =
+                                    crate::widgets::measure_label_width(ui, "账号") + gap + user_w;
+                                let mut name_user_state = (&mut *name, &mut *username);
+                                crate::widgets::responsive_input_row(
+                                    ui,
+                                    &mut name_user_state,
+                                    Some("凭证名称"),
+                                    user_trail_w,
+                                    110.0,
+                                    |ui, (name, _), name_w| {
+                                        ui.add(singleline(name, name_w).hint_text("留空自动命名"));
+                                    },
+                                    |ui, (_, username)| {
+                                        ui.label("账号");
+                                        ui.add(singleline(username, user_w).hint_text("如 ops"));
+                                    },
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("认证方式");
+                                    if crate::widgets::seg_button(
+                                        ui,
+                                        "密码",
+                                        *auth_kind == SshAuthKind::Password,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *auth_kind = SshAuthKind::Password;
+                                    }
+                                    if crate::widgets::seg_button(
+                                        ui,
+                                        "私钥",
+                                        *auth_kind == SshAuthKind::PrivateKey,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *auth_kind = SshAuthKind::PrivateKey;
+                                    }
+                                });
+                            }
                             match auth_kind {
                                 SshAuthKind::Password => {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("登录密码");
-                                        ui.add(
-                                            singleline(password, 180.0)
-                                                .password(!*show_secret)
-                                                .hint_text("必填"),
-                                        );
-                                        ui.checkbox(show_secret, "显示");
-                                    });
+                                    let show_w = crate::widgets::measure_checkbox_width(ui, "显示");
+                                    let mut pw_state = (&mut *password, &mut *show_secret);
+                                    crate::widgets::responsive_input_row(
+                                        ui,
+                                        &mut pw_state,
+                                        Some("登录密码"),
+                                        show_w,
+                                        140.0,
+                                        |ui, (pw, show), pw_w| {
+                                            ui.add(
+                                                singleline(pw, pw_w)
+                                                    .password(!**show)
+                                                    .hint_text("必填"),
+                                            );
+                                        },
+                                        |ui, (_, show)| {
+                                            ui.checkbox(show, "显示");
+                                        },
+                                    );
                                     if username.trim().is_empty() || password.is_empty() {
                                         ssh_valid = false;
                                         ui.colored_label(
@@ -1242,31 +1423,56 @@ impl App {
                                     }
                                 }
                                 SshAuthKind::PrivateKey => {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("私钥路径");
-                                        ui.add(
-                                            singleline(private_key_path, 220.0)
-                                                .hint_text("例如 C:\\Users\\...\\id_ed25519"),
-                                        );
-                                        #[cfg(windows)]
-                                        if ui.button("选择私钥…").clicked()
-                                            && let Some(path) = rfd::FileDialog::new().pick_file()
-                                        {
-                                            *private_key_path = to_portable_string(
-                                                &self.root,
-                                                &path.to_string_lossy(),
+                                    let pick_btn_w = if cfg!(windows) {
+                                        crate::widgets::measure_button_width(ui, "选择私钥…", false)
+                                    } else {
+                                        0.0
+                                    };
+                                    let mut pk_state = (&mut *private_key_path, &self.root);
+                                    crate::widgets::responsive_input_row(
+                                        ui,
+                                        &mut pk_state,
+                                        Some("私钥路径"),
+                                        pick_btn_w,
+                                        140.0,
+                                        |ui, (path_str, _), path_w| {
+                                            ui.add(
+                                                singleline(path_str, path_w)
+                                                    .hint_text("例如 C:\\Users\\...\\id_ed25519"),
                                             );
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("私钥口令");
-                                        ui.add(
-                                            singleline(passphrase, 180.0)
-                                                .password(!*show_secret)
-                                                .hint_text("无口令可留空"),
-                                        );
-                                        ui.checkbox(show_secret, "显示");
-                                    });
+                                        },
+                                        |_ui, (_path_str, _root)| {
+                                            #[cfg(windows)]
+                                            if _ui.button("选择私钥…").clicked()
+                                                && let Some(path) =
+                                                    rfd::FileDialog::new().pick_file()
+                                            {
+                                                **_path_str = to_portable_string(
+                                                    _root,
+                                                    &path.to_string_lossy(),
+                                                );
+                                            }
+                                        },
+                                    );
+                                    let show_w = crate::widgets::measure_checkbox_width(ui, "显示");
+                                    let mut pp_state = (&mut *passphrase, &mut *show_secret);
+                                    crate::widgets::responsive_input_row(
+                                        ui,
+                                        &mut pp_state,
+                                        Some("私钥口令"),
+                                        show_w,
+                                        140.0,
+                                        |ui, (pp, show), pass_w| {
+                                            ui.add(
+                                                singleline(pp, pass_w)
+                                                    .password(!**show)
+                                                    .hint_text("无口令可留空"),
+                                            );
+                                        },
+                                        |ui, (_, show)| {
+                                            ui.checkbox(show, "显示");
+                                        },
+                                    );
                                     if username.trim().is_empty()
                                         || private_key_path.trim().is_empty()
                                     {

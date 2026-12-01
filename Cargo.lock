@@ -124,6 +124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1159,6 +1168,17 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "des"
@@ -3855,7 +3875,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "proxy-config"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3874,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-manager-app"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "eframe",
  "proxy-config",
@@ -3885,18 +3905,25 @@ dependencies = [
  "qrcodegen",
  "raw-window-handle",
  "rfd",
+ "rustls",
+ "rustls-pki-types",
+ "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tray-icon",
+ "webpki-roots",
  "windows-sys 0.61.2",
  "winresource",
+ "zip",
 ]
 
 [[package]]
 name = "proxy-model"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "serde",
  "serde_json",
@@ -3906,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-pac"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "boa_engine",
  "proxy-config",
@@ -3919,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-runtime"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "base64",
  "proxy-model",
@@ -3932,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-supervisor"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "base64",
  "flate2",
@@ -5796,7 +5823,7 @@ dependencies = [
 
 [[package]]
 name = "windows-integration"
-version = "0.1.1-rc.52"
+version = "0.1.1-rc.53"
 dependencies = [
  "proxy-config",
  "proxy-model",
@@ -6383,6 +6410,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6393,6 +6435,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

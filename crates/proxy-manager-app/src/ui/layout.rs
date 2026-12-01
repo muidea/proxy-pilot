@@ -144,12 +144,43 @@ impl App {
                         );
                     }
                 };
-                let render_version = |ui: &mut egui::Ui| {
+                let mut open_update_dialog = false;
+                let update_phase = self.ui.update.phase;
+                let mut render_version = |ui: &mut egui::Ui| {
                     ui.label(
                         RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .small()
                             .weak(),
                     );
+                    match update_phase {
+                        UpdatePhase::ReadyToInstall => {
+                            ui.add_space(6.0);
+                            if crate::widgets::clickable_badge(
+                                ui,
+                                "重启更新",
+                                crate::widgets::BadgeTone::Success,
+                            )
+                            .on_hover_text("新版本已下载并校验，点击查看详情并重启更新")
+                            .clicked()
+                            {
+                                open_update_dialog = true;
+                            }
+                        }
+                        UpdatePhase::Available => {
+                            ui.add_space(6.0);
+                            if crate::widgets::clickable_badge(
+                                ui,
+                                "有新版本",
+                                crate::widgets::BadgeTone::Accent,
+                            )
+                            .on_hover_text("发现 Proxy Pilot 新版本，点击查看发布说明")
+                            .clicked()
+                            {
+                                open_update_dialog = true;
+                            }
+                        }
+                        _ => {}
+                    }
                 };
                 let render_nav = |ui: &mut egui::Ui, page_state: &mut Page, reverse: bool| {
                     let tabs = [
@@ -187,6 +218,9 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         render_nav(ui, &mut next_page, false);
                     });
+                }
+                if open_update_dialog {
+                    self.ui.dialog = Some(Dialog::AppUpdate);
                 }
                 self.ui.page = next_page;
             });
@@ -685,13 +719,16 @@ impl App {
                         },
                     );
                     if !avail_hint.is_empty() {
-                        ui.horizontal(|ui| {
-                            kv_key(ui, "");
-                            ui.add(
-                                egui::Label::new(RichText::new(&avail_hint).small().weak())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&avail_hint);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 20.0;
+                            ui.horizontal(|ui| {
+                                kv_key(ui, "");
+                                ui.add(
+                                    egui::Label::new(RichText::new(&avail_hint).small().weak())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&avail_hint);
+                            });
                         });
                     }
                     crate::widgets::responsive_compact_header(
@@ -975,27 +1012,13 @@ impl App {
                                     ui.ctx().copy_text(copy_addr.clone());
                                     app.message = format!("已复制监听地址：{copy_addr}");
                                 }
-                                ui.horizontal(|ui| {
-                                    let addr = format!(
-                                        "{}:{} -> {}:{}",
-                                        entry.listen,
-                                        entry.port,
-                                        entry.target_host,
-                                        entry.target_port
-                                    );
-                                    let via = format!("· 经由 {}", entry.outbound_tag);
-                                    let full = format!("{addr}  经由 {}", entry.outbound_tag);
-                                    ui.add(
-                                        egui::Label::new(RichText::new(addr).monospace().small())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&full);
-                                    ui.add(
-                                        egui::Label::new(RichText::new(via).small().weak())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&full);
-                                });
+                                let addr = format!(
+                                    "{}:{} -> {}:{}",
+                                    entry.listen, entry.port, entry.target_host, entry.target_port
+                                );
+                                let via = format!(" 经由 {}", entry.outbound_tag);
+                                let full = format!("{addr}  经由 {}", entry.outbound_tag);
+                                render_forward_endpoint_line(ui, &addr, &via, &full);
                             });
                             ui.add_space(6.0);
                         });
@@ -1201,26 +1224,13 @@ impl App {
                                             });
                                         }
                                     }
-                                    ui.horizontal(|ui| {
-                                        let addr = format!(
-                                            "{}:{} -> {}:{}",
-                                            fwd.listen, fwd.port, fwd.target_host, fwd.target_port
-                                        );
-                                        let via = format!("· 经由 {host_name}");
-                                        let full = format!("{addr}  经由 {host_name}");
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(addr).monospace().small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&full);
-                                        ui.add(
-                                            egui::Label::new(RichText::new(via).small().weak())
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(&full);
-                                    });
+                                    let addr = format!(
+                                        "{}:{} -> {}:{}",
+                                        fwd.listen, fwd.port, fwd.target_host, fwd.target_port
+                                    );
+                                    let via = format!(" 经由 {host_name}");
+                                    let full = format!("{addr}  经由 {host_name}");
+                                    render_forward_endpoint_line(ui, &addr, &via, &full);
                                     if let Some(err) = rt.and_then(|r| r.last_error.as_deref()) {
                                         ui.add(
                                             egui::Label::new(
@@ -1246,6 +1256,27 @@ impl App {
                 );
             });
         };
+        if let Some((ok, ref msg)) = self.ui.update.last_result_banner.clone() {
+            let mut dismiss = false;
+            let (badge_label, tone) = if ok {
+                ("更新完成", crate::widgets::BadgeTone::Success)
+            } else {
+                ("更新回滚", crate::widgets::BadgeTone::Warn)
+            };
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    crate::widgets::badge(ui, badge_label, tone);
+                    ui.label(msg);
+                    if crate::widgets::compact_button(ui, "关闭").clicked() {
+                        dismiss = true;
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            if dismiss {
+                self.ui.update.last_result_banner = None;
+            }
+        }
         if wide {
             let prev_spacing_x = ui.spacing().item_spacing.x;
             let gap = 14.0;
@@ -1375,4 +1406,40 @@ impl App {
             None => "尚未读取".into(),
         }
     }
+}
+
+fn render_forward_endpoint_line(ui: &mut egui::Ui, addr: &str, via: &str, full: &str) {
+    let small_size = egui::TextStyle::Small.resolve(ui.style()).size;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        addr,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::monospace(small_size),
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        },
+    );
+    job.append(
+        " ·",
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(small_size),
+            color: ui.visuals().weak_text_color(),
+            ..Default::default()
+        },
+    );
+    job.append(
+        via,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(small_size),
+            color: ui.visuals().weak_text_color(),
+            ..Default::default()
+        },
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.add(egui::Label::new(job).truncate()).on_hover_text(full);
+    });
 }

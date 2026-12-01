@@ -50,6 +50,7 @@ fn dialog_max_width(dialog: &Dialog) -> f32 {
         Dialog::PortForward => 620.0,
         Dialog::HistoryDiff => 700.0,
         Dialog::Share => 680.0,
+        Dialog::AppUpdate => 620.0,
         Dialog::Create | Dialog::PacBatch => 780.0,
     }
 }
@@ -149,6 +150,7 @@ impl App {
                     Dialog::SshCredential => self.ssh_credential_dialog_contents(ui),
                     Dialog::SshHost => self.ssh_host_dialog_contents(ui),
                     Dialog::Share => self.share_dialog_contents(ui),
+                    Dialog::AppUpdate => self.app_update_dialog_contents(ui),
                 },
             );
         if response.inner && !response.should_close() {
@@ -1296,18 +1298,28 @@ impl App {
                                 apply_parsed_ssh_cmd(&mut self.ui.pf_form, &ssh_hosts);
                             }
                         });
-                        ui.horizontal_wrapped(|ui| {
-                            let cmd_w = (ui.available_width() - 104.0).max(160.0);
-                            crate::widgets::singleline_select_all(
-                                ui,
-                                &mut self.ui.pf_form.ssh_cmd_input,
-                                cmd_w,
-                                "ssh -L 15432:10.0.1.8:5432 ops@bastion.corp -p 2222",
-                            );
-                            if ui.button("解析填入").clicked() {
-                                apply_parsed_ssh_cmd(&mut self.ui.pf_form, &ssh_hosts);
-                            }
-                        });
+                        let parse_btn_w = crate::widgets::measure_button_width(ui, "解析填入", false);
+                        let mut pf_row = (&mut self.ui.pf_form, &ssh_hosts);
+                        crate::widgets::responsive_input_row(
+                            ui,
+                            &mut pf_row,
+                            None,
+                            parse_btn_w,
+                            160.0,
+                            |ui, (form, _), w| {
+                                crate::widgets::singleline_select_all(
+                                    ui,
+                                    &mut form.ssh_cmd_input,
+                                    w,
+                                    "ssh -L 15432:10.0.1.8:5432 ops@bastion.corp -p 2222",
+                                )
+                            },
+                            |ui, (form, hosts)| {
+                                if ui.button("解析填入").clicked() {
+                                    apply_parsed_ssh_cmd(form, hosts);
+                                }
+                            },
+                        );
                         if let Some((is_err, ref msg)) = self.ui.pf_form.ssh_cmd_feedback {
                             crate::widgets::banner_box(
                                 ui,
@@ -1340,31 +1352,45 @@ impl App {
                                 "请选择 SSH 跳板机".into()
                             }
                         });
-                    ui.horizontal_wrapped(|ui| {
-                        let combo_w = if ui.max_rect().width().is_finite() {
-                            (ui.max_rect().width() - 148.0).clamp(180.0, 430.0)
-                        } else {
-                            300.0
-                        };
-                        egui::ComboBox::from_id_salt("pf-ssh-host-select")
-                            .width(combo_w)
-                            .selected_text(selected_host_label)
-                            .show_ui(ui, |ui| {
-                                for host in &ssh_hosts {
-                                    let is_sel = self.ui.pf_form.ssh_host_id == host.id;
-                                    let label =
-                                        format!("{} ({}:{})", host.name, host.host, host.port);
-                                    if ui.selectable_label(is_sel, label).clicked() {
-                                        self.ui.pf_form.ssh_host_id = host.id.clone();
-                                        self.ui.pf_form.parsed_ssh_hint = None;
-                                        self.ui.pf_error = None;
+                    let new_host_w =
+                        crate::widgets::measure_button_width(ui, "+ 新建跳板机", false);
+                    let mut host_pick_state = (
+                        &mut self.ui.pf_form,
+                        &mut self.ui.pf_error,
+                        &mut open_host_modal,
+                    );
+                    crate::widgets::responsive_input_row(
+                        ui,
+                        &mut host_pick_state,
+                        None,
+                        new_host_w,
+                        180.0,
+                        |ui, (form, pf_error, _), w| {
+                            crate::widgets::exact_width_combo_box(
+                                ui,
+                                "pf-ssh-host-select",
+                                w,
+                                selected_host_label,
+                                |ui| {
+                                    for host in &ssh_hosts {
+                                        let is_sel = form.ssh_host_id == host.id;
+                                        let label =
+                                            format!("{} ({}:{})", host.name, host.host, host.port);
+                                        if ui.selectable_label(is_sel, label).clicked() {
+                                            form.ssh_host_id = host.id.clone();
+                                            form.parsed_ssh_hint = None;
+                                            **pf_error = None;
+                                        }
                                     }
-                                }
-                            });
-                        if ui.button("+ 新建跳板机").clicked() {
-                            open_host_modal = Some(self.ui.pf_form.parsed_ssh_hint.clone());
-                        }
-                    });
+                                },
+                            )
+                        },
+                        |ui, (form, _, open_host)| {
+                            if ui.button("+ 新建跳板机").clicked() {
+                                **open_host = Some(form.parsed_ssh_hint.clone());
+                            }
+                        },
+                    );
                     if ssh_hosts.is_empty() {
                         crate::widgets::banner_box(
                             ui,
@@ -1396,41 +1422,54 @@ impl App {
                             }
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("目标地址");
-                        let host_w = (ui.available_width() - 230.0).max(150.0);
-                        if crate::widgets::singleline_select_all(
-                            ui,
-                            &mut self.ui.pf_form.target_host,
-                            host_w,
-                            "10.0.1.8 或 db.internal:3306",
-                        )
-                        .changed()
-                        {
-                            if let Some((h, p)) = crate::port_forward::parse_host_port_paste(
-                                &self.ui.pf_form.target_host,
-                            ) {
-                                self.ui.pf_form.target_host = h;
-                                self.ui.pf_form.target_port = p;
+                    let target_port_w = 90.0;
+                    let target_trail_w = crate::widgets::measure_label_width(ui, "目标端口")
+                        + ui.spacing().item_spacing.x
+                        + target_port_w;
+                    let mut target_state = (&mut self.ui.pf_form, &mut self.ui.pf_error);
+                    crate::widgets::responsive_input_row(
+                        ui,
+                        &mut target_state,
+                        Some("目标地址"),
+                        target_trail_w,
+                        150.0,
+                        |ui, (form, pf_error), host_w| {
+                            if crate::widgets::singleline_select_all(
+                                ui,
+                                &mut form.target_host,
+                                host_w,
+                                "10.0.1.8 或 db.internal:3306",
+                            )
+                            .changed()
+                            {
+                                if let Some((h, p)) =
+                                    crate::port_forward::parse_host_port_paste(&form.target_host)
+                                {
+                                    form.target_host = h;
+                                    form.target_port = p;
+                                }
+                                **pf_error = None;
                             }
-                            self.ui.pf_error = None;
-                        }
-                        ui.label("目标端口");
-                        if crate::widgets::singleline_select_all(
-                            ui,
-                            &mut self.ui.pf_form.target_port,
-                            100.0,
-                            "5432",
-                        )
-                        .changed()
-                        {
-                            self.ui.pf_error = None;
-                        }
-                    });
+                        },
+                        |ui, (form, pf_error)| {
+                            ui.label("目标端口");
+                            if crate::widgets::singleline_select_all(
+                                ui,
+                                &mut form.target_port,
+                                target_port_w,
+                                "5432",
+                            )
+                            .changed()
+                            {
+                                **pf_error = None;
+                            }
+                        },
+                    );
 
                     // 3. Listen Scope & Local Port + Conflict Quick Fix
                     render_listen_scope_and_port(
                         ui,
+                        "3. 本机监听范围与端口",
                         &mut self.ui.pf_form,
                         &mut self.ui.pf_error,
                         parsed_json.as_ref(),
@@ -1474,6 +1513,7 @@ impl App {
                     ui.add_space(6.0);
                     render_listen_scope_and_port(
                         ui,
+                        "本机监听范围与端口",
                         &mut self.ui.pf_form,
                         &mut self.ui.pf_error,
                         parsed_json.as_ref(),
@@ -1504,37 +1544,49 @@ impl App {
 
                     ui.add_space(6.0);
                     ui.label("目标地址与端口（支持直接粘贴 host:port 自动拆分）");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("目标地址");
-                        let host_w = (ui.available_width() - 230.0).max(150.0);
-                        if crate::widgets::singleline_select_all(
-                            ui,
-                            &mut self.ui.pf_form.target_host,
-                            host_w,
-                            "10.0.0.5 或 db.internal:3306",
-                        )
-                        .changed()
-                        {
-                            if let Some((h, p)) = crate::port_forward::parse_host_port_paste(
-                                &self.ui.pf_form.target_host,
-                            ) {
-                                self.ui.pf_form.target_host = h;
-                                self.ui.pf_form.target_port = p;
+                    let target_port_w = 90.0;
+                    let target_trail_w = crate::widgets::measure_label_width(ui, "目标端口")
+                        + ui.spacing().item_spacing.x
+                        + target_port_w;
+                    let mut target_state = (&mut self.ui.pf_form, &mut self.ui.pf_error);
+                    crate::widgets::responsive_input_row(
+                        ui,
+                        &mut target_state,
+                        Some("目标地址"),
+                        target_trail_w,
+                        150.0,
+                        |ui, (form, pf_error), host_w| {
+                            if crate::widgets::singleline_select_all(
+                                ui,
+                                &mut form.target_host,
+                                host_w,
+                                "10.0.0.5 或 db.internal:3306",
+                            )
+                            .changed()
+                            {
+                                if let Some((h, p)) =
+                                    crate::port_forward::parse_host_port_paste(&form.target_host)
+                                {
+                                    form.target_host = h;
+                                    form.target_port = p;
+                                }
+                                **pf_error = None;
                             }
-                            self.ui.pf_error = None;
-                        }
-                        ui.label("目标端口");
-                        if crate::widgets::singleline_select_all(
-                            ui,
-                            &mut self.ui.pf_form.target_port,
-                            100.0,
-                            "3306",
-                        )
-                        .changed()
-                        {
-                            self.ui.pf_error = None;
-                        }
-                    });
+                        },
+                        |ui, (form, pf_error)| {
+                            ui.label("目标端口");
+                            if crate::widgets::singleline_select_all(
+                                ui,
+                                &mut form.target_port,
+                                target_port_w,
+                                "3306",
+                            )
+                            .changed()
+                            {
+                                **pf_error = None;
+                            }
+                        },
+                    );
 
                     ui.add_space(6.0);
                     ui.label("Xray 出站节点");
@@ -1543,10 +1595,12 @@ impl App {
                         .find(|(tag, _)| *tag == self.ui.pf_form.outbound_tag)
                         .map(|(_, label)| format!("Xray · {label}"))
                         .unwrap_or_else(|| self.ui.pf_form.outbound_tag.clone());
-                    egui::ComboBox::from_id_salt("pf-outbound-select")
-                        .width((ui.available_width() - 16.0).clamp(220.0, 520.0))
-                        .selected_text(selected_outbound_label)
-                        .show_ui(ui, |ui| {
+                    crate::widgets::exact_width_combo_box(
+                        ui,
+                        "pf-outbound-select",
+                        ui.available_width(),
+                        selected_outbound_label,
+                        |ui| {
                             for (tag, label) in &outbounds {
                                 let is_sel = self.ui.pf_form.outbound_tag == *tag;
                                 if ui.selectable_label(is_sel, format!("Xray · {label}")).clicked()
@@ -1555,7 +1609,8 @@ impl App {
                                     self.ui.pf_error = None;
                                 }
                             }
-                        });
+                        },
+                    );
 
                     let outbound_is_direct = parsed_json
                         .as_ref()
@@ -1784,41 +1839,56 @@ impl App {
                         } else {
                             "登录密码"
                         });
-                        ui.add_sized(
-                            [ui.available_width(), crate::widgets::CONTROL_HEIGHT],
-                            egui::TextEdit::singleline(&mut self.ui.ssh_cred_form.password)
-                                .password(!self.ui.ssh_cred_form.show_secret)
-                                .hint_text(
-                                    if editing && self.ui.ssh_cred_form.has_existing_password {
-                                        "已保存（留空不变）"
-                                    } else {
-                                        "输入 SSH 密码"
-                                    },
-                                ),
+                        ui.add(
+                            crate::widgets::singleline(
+                                &mut self.ui.ssh_cred_form.password,
+                                ui.available_width(),
+                            )
+                            .password(!self.ui.ssh_cred_form.show_secret)
+                            .hint_text(
+                                if editing && self.ui.ssh_cred_form.has_existing_password {
+                                    "已保存（留空不变）"
+                                } else {
+                                    "输入 SSH 密码"
+                                },
+                            ),
                         );
                         ui.checkbox(&mut self.ui.ssh_cred_form.show_secret, "临时显示输入字符");
                     }
                     SshAuthKind::PrivateKey => {
                         ui.label("私钥文件路径（OpenSSH / PEM 格式，支持相对 data 目录路径）");
-                        ui.horizontal_wrapped(|ui| {
-                            let path_w = (ui.available_width() - 96.0).max(160.0);
-                            crate::widgets::singleline_select_all(
-                                ui,
-                                &mut self.ui.ssh_cred_form.private_key_path,
-                                path_w,
-                                "例如：keys/id_ed25519",
-                            );
-                            #[cfg(windows)]
-                            if ui.button("选择文件…").clicked()
-                                && let Some(path) = rfd::FileDialog::new().pick_file()
-                            {
-                                self.ui.ssh_cred_form.private_key_path =
-                                    proxy_model::to_portable_string(
-                                        &self.root,
-                                        &path.to_string_lossy(),
-                                    );
-                            }
-                        });
+                        let pick_btn_w = if cfg!(windows) {
+                            crate::widgets::measure_button_width(ui, "选择文件…", false)
+                        } else {
+                            0.0
+                        };
+                        crate::widgets::responsive_input_row(
+                            ui,
+                            self,
+                            None,
+                            pick_btn_w,
+                            160.0,
+                            |ui, app, path_w| {
+                                crate::widgets::singleline_select_all(
+                                    ui,
+                                    &mut app.ui.ssh_cred_form.private_key_path,
+                                    path_w,
+                                    "例如：keys/id_ed25519",
+                                );
+                            },
+                            |_ui, _app| {
+                                #[cfg(windows)]
+                                if _ui.button("选择文件…").clicked()
+                                    && let Some(path) = rfd::FileDialog::new().pick_file()
+                                {
+                                    _app.ui.ssh_cred_form.private_key_path =
+                                        proxy_model::to_portable_string(
+                                            &_app.root,
+                                            &path.to_string_lossy(),
+                                        );
+                                }
+                            },
+                        );
                         ui.add_space(6.0);
                         ui.label(
                             if editing && self.ui.ssh_cred_form.has_existing_passphrase {
@@ -1827,11 +1897,13 @@ impl App {
                                 "私钥口令 Passphrase（无加密可留空）"
                             },
                         );
-                        ui.add_sized(
-                            [ui.available_width(), crate::widgets::CONTROL_HEIGHT],
-                            egui::TextEdit::singleline(&mut self.ui.ssh_cred_form.passphrase)
-                                .password(!self.ui.ssh_cred_form.show_secret)
-                                .hint_text("可选"),
+                        ui.add(
+                            crate::widgets::singleline(
+                                &mut self.ui.ssh_cred_form.passphrase,
+                                ui.available_width(),
+                            )
+                            .password(!self.ui.ssh_cred_form.show_secret)
+                            .hint_text("可选"),
                         );
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut self.ui.ssh_cred_form.show_secret, "临时显示口令");
@@ -1939,50 +2011,61 @@ impl App {
             .max_height((ui.ctx().content_rect().height() - 250.0).max(160.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("服务器地址");
-                    let host_w = (ui.available_width() - 210.0).max(160.0);
-                    let prev_len = self.ui.ssh_host_form.host.len();
-                    let addr_resp = crate::widgets::singleline_select_all(
-                        ui,
-                        &mut self.ui.ssh_host_form.host,
-                        host_w,
-                        "bastion.example.com 或 ops@bastion.corp:2222",
-                    );
-                    if addr_resp.changed() {
-                        self.ui.ssh_host_form.error = None;
-                        self.ui.ssh_host_form.test_result = None;
-                    }
-                    let pasted_or_blurred = (addr_resp.changed()
-                        && self.ui.ssh_host_form.host.len() > prev_len.saturating_add(1))
-                        || addr_resp.lost_focus();
-                    if pasted_or_blurred
-                        && let Some((maybe_user, clean_host, maybe_port)) =
-                            crate::port_forward::parse_ssh_host_paste(&self.ui.ssh_host_form.host)
-                    {
-                        self.ui.ssh_host_form.host = clean_host;
-                        if let Some(port) = maybe_port {
-                            self.ui.ssh_host_form.port = port.to_string();
+                let ssh_port_w = 84.0;
+                let ssh_port_trail_w = crate::widgets::measure_label_width(ui, "SSH 端口")
+                    + ui.spacing().item_spacing.x
+                    + ssh_port_w;
+                crate::widgets::responsive_input_row(
+                    ui,
+                    &mut self.ui.ssh_host_form,
+                    Some("服务器地址"),
+                    ssh_port_trail_w,
+                    160.0,
+                    |ui, form, host_w| {
+                        let prev_len = form.host.len();
+                        let addr_resp = crate::widgets::singleline_select_all(
+                            ui,
+                            &mut form.host,
+                            host_w,
+                            "bastion.example.com 或 ops@bastion.corp:2222",
+                        );
+                        if addr_resp.changed() {
+                            form.error = None;
+                            form.test_result = None;
                         }
-                        if let Some(user) = maybe_user
-                            && self.ui.ssh_host_form.cred_mode == ui::SshHostCredMode::Inline
+                        let pasted_or_blurred = (addr_resp.changed()
+                            && form.host.len() > prev_len.saturating_add(1))
+                            || addr_resp.lost_focus();
+                        if pasted_or_blurred
+                            && let Some((maybe_user, clean_host, maybe_port)) =
+                                crate::port_forward::parse_ssh_host_paste(&form.host)
                         {
-                            self.ui.ssh_host_form.inline_username = user;
+                            form.host = clean_host;
+                            if let Some(port) = maybe_port {
+                                form.port = port.to_string();
+                            }
+                            if let Some(user) = maybe_user
+                                && form.cred_mode == ui::SshHostCredMode::Inline
+                            {
+                                form.inline_username = user;
+                            }
                         }
-                    }
-                    ui.label("SSH 端口");
-                    if crate::widgets::singleline_select_all(
-                        ui,
-                        &mut self.ui.ssh_host_form.port,
-                        84.0,
-                        "22",
-                    )
-                    .changed()
-                    {
-                        self.ui.ssh_host_form.error = None;
-                        self.ui.ssh_host_form.test_result = None;
-                    }
-                });
+                    },
+                    |ui, form| {
+                        ui.label("SSH 端口");
+                        if crate::widgets::singleline_select_all(
+                            ui,
+                            &mut form.port,
+                            ssh_port_w,
+                            "22",
+                        )
+                        .changed()
+                        {
+                            form.error = None;
+                            form.test_result = None;
+                        }
+                    },
+                );
                 ui.add_space(6.0);
                 ui.label("跳板机名称（可选，留空自动使用服务器地址）");
                 let host_name_hint = if self.ui.ssh_host_form.host.trim().is_empty() {
@@ -2038,10 +2121,12 @@ impl App {
                             .find(|c| c.id == self.ui.ssh_host_form.credential_id)
                             .map(|c| format!("{} (账号：{})", c.name, c.username))
                             .unwrap_or_else(|| "请选择 SSH 凭证".into());
-                        egui::ComboBox::from_id_salt("ssh-host-cred-select")
-                            .width((ui.available_width() - 16.0).clamp(200.0, 520.0))
-                            .selected_text(selected_cred_label)
-                            .show_ui(ui, |ui| {
+                        crate::widgets::exact_width_combo_box(
+                            ui,
+                            "ssh-host-cred-select",
+                            ui.available_width(),
+                            selected_cred_label,
+                            |ui| {
                                 for cred in &credentials {
                                     ui.selectable_value(
                                         &mut self.ui.ssh_host_form.credential_id,
@@ -2049,7 +2134,8 @@ impl App {
                                         format!("{} (账号：{})", cred.name, cred.username),
                                     );
                                 }
-                            });
+                            },
+                        );
                     }
                     ui::SshHostCredMode::Inline => {
                         crate::widgets::subcard(ui, None, true, |ui| {
@@ -2104,10 +2190,10 @@ impl App {
                             match self.ui.ssh_host_form.inline_auth_kind {
                                 SshAuthKind::Password => {
                                     ui.label("登录密码");
-                                    ui.add_sized(
-                                        [ui.available_width(), crate::widgets::CONTROL_HEIGHT],
-                                        egui::TextEdit::singleline(
+                                    ui.add(
+                                        crate::widgets::singleline(
                                             &mut self.ui.ssh_host_form.inline_password,
+                                            ui.available_width(),
                                         )
                                         .password(!self.ui.ssh_host_form.inline_show_secret)
                                         .hint_text("仅本机 DPAPI 加密存储，不回显"),
@@ -2119,31 +2205,45 @@ impl App {
                                 }
                                 SshAuthKind::PrivateKey => {
                                     ui.label("私钥文件路径（OpenSSH / PEM 格式）");
-                                    ui.horizontal_wrapped(|ui| {
-                                        let path_w = (ui.available_width() - 96.0).max(160.0);
-                                        crate::widgets::singleline_select_all(
-                                            ui,
-                                            &mut self.ui.ssh_host_form.inline_private_key_path,
-                                            path_w,
-                                            "例如：keys/id_ed25519",
-                                        );
-                                        #[cfg(windows)]
-                                        if ui.button("选择文件…").clicked()
-                                            && let Some(path) = rfd::FileDialog::new().pick_file()
-                                        {
-                                            self.ui.ssh_host_form.inline_private_key_path =
-                                                proxy_model::to_portable_string(
-                                                    &self.root,
-                                                    &path.to_string_lossy(),
-                                                );
-                                        }
-                                    });
+                                    let pick_btn_w = if cfg!(windows) {
+                                        crate::widgets::measure_button_width(ui, "选择文件…", false)
+                                    } else {
+                                        0.0
+                                    };
+                                    crate::widgets::responsive_input_row(
+                                        ui,
+                                        self,
+                                        None,
+                                        pick_btn_w,
+                                        160.0,
+                                        |ui, app, path_w| {
+                                            crate::widgets::singleline_select_all(
+                                                ui,
+                                                &mut app.ui.ssh_host_form.inline_private_key_path,
+                                                path_w,
+                                                "例如：keys/id_ed25519",
+                                            );
+                                        },
+                                        |_ui, _app| {
+                                            #[cfg(windows)]
+                                            if _ui.button("选择文件…").clicked()
+                                                && let Some(path) =
+                                                    rfd::FileDialog::new().pick_file()
+                                            {
+                                                _app.ui.ssh_host_form.inline_private_key_path =
+                                                    proxy_model::to_portable_string(
+                                                        &_app.root,
+                                                        &path.to_string_lossy(),
+                                                    );
+                                            }
+                                        },
+                                    );
                                     ui.add_space(4.0);
                                     ui.label("私钥口令 Passphrase（无加密可留空）");
-                                    ui.add_sized(
-                                        [ui.available_width(), crate::widgets::CONTROL_HEIGHT],
-                                        egui::TextEdit::singleline(
+                                    ui.add(
+                                        crate::widgets::singleline(
                                             &mut self.ui.ssh_host_form.inline_passphrase,
+                                            ui.available_width(),
                                         )
                                         .password(!self.ui.ssh_host_form.inline_show_secret)
                                         .hint_text("可选"),
@@ -2194,54 +2294,67 @@ impl App {
                     ui::SshHostCredMode::Inline => inline_ready,
                 };
                 let mut trigger_test = false;
-                ui.horizontal_wrapped(|ui| {
-                    let fp_w = (ui.available_width() - 235.0).max(150.0);
-                    if crate::widgets::singleline_select_all(
-                        ui,
-                        &mut self.ui.ssh_host_form.host_key_fingerprint,
-                        fp_w,
-                        "SHA256:...",
-                    )
-                    .changed()
-                    {
-                        self.ui.ssh_host_form.test_result = None;
-                    }
-                    let can_probe = !self.ui.ssh_host_form.host.trim().is_empty()
-                        && port_ok.is_some()
-                        && !self.ui.ssh_host_form.probing;
-                    let probe_label = if self.ui.ssh_host_form.probing {
-                        "探测中…"
-                    } else {
-                        "探测指纹"
-                    };
-                    if ui
-                        .add_enabled(can_probe, egui::Button::new(probe_label))
-                        .clicked()
-                    {
-                        self.ui.ssh_host_form.probing = true;
-                        self.ui.ssh_host_form.error = None;
-                        self.ui.ssh_host_form.probe_note = None;
-                        self.send(Command::ProbeSshHostKey {
-                            host: self.ui.ssh_host_form.host.trim().to_owned(),
-                            port: port_ok.unwrap(),
-                        });
-                    }
-                    let can_test = !self.ui.ssh_host_form.host.trim().is_empty()
-                        && port_ok.is_some()
-                        && cred_ready
-                        && !self.ui.ssh_host_form.testing;
-                    let test_label = if self.ui.ssh_host_form.testing {
-                        "测试中…"
-                    } else {
-                        "测试连接"
-                    };
-                    if ui
-                        .add_enabled(can_test, egui::Button::new(test_label))
-                        .clicked()
-                    {
-                        trigger_test = true;
-                    }
-                });
+                let probe_label = if self.ui.ssh_host_form.probing {
+                    "探测中…"
+                } else {
+                    "探测指纹"
+                };
+                let test_label = if self.ui.ssh_host_form.testing {
+                    "测试中…"
+                } else {
+                    "测试连接"
+                };
+                let fp_trail_w = crate::widgets::measure_button_width(ui, probe_label, false)
+                    + ui.spacing().item_spacing.x
+                    + crate::widgets::measure_button_width(ui, test_label, false);
+                let fp_host_empty = self.ui.ssh_host_form.host.trim().is_empty();
+                let fp_host_trim = self.ui.ssh_host_form.host.trim().to_owned();
+                let mut fp_state = (&mut *self, &mut trigger_test);
+                crate::widgets::responsive_input_row(
+                    ui,
+                    &mut fp_state,
+                    None,
+                    fp_trail_w,
+                    150.0,
+                    |ui, (app, _), fp_w| {
+                        if crate::widgets::singleline_select_all(
+                            ui,
+                            &mut app.ui.ssh_host_form.host_key_fingerprint,
+                            fp_w,
+                            "SHA256:...",
+                        )
+                        .changed()
+                        {
+                            app.ui.ssh_host_form.test_result = None;
+                        }
+                    },
+                    |ui, (app, trigger_test)| {
+                        let can_probe =
+                            !fp_host_empty && port_ok.is_some() && !app.ui.ssh_host_form.probing;
+                        if ui
+                            .add_enabled(can_probe, egui::Button::new(probe_label))
+                            .clicked()
+                        {
+                            app.ui.ssh_host_form.probing = true;
+                            app.ui.ssh_host_form.error = None;
+                            app.ui.ssh_host_form.probe_note = None;
+                            app.send(Command::ProbeSshHostKey {
+                                host: fp_host_trim.clone(),
+                                port: port_ok.unwrap(),
+                            });
+                        }
+                        let can_test = !fp_host_empty
+                            && port_ok.is_some()
+                            && cred_ready
+                            && !app.ui.ssh_host_form.testing;
+                        if ui
+                            .add_enabled(can_test, egui::Button::new(test_label))
+                            .clicked()
+                        {
+                            **trigger_test = true;
+                        }
+                    },
+                );
                 if trigger_test {
                     let host_addr = self.ui.ssh_host_form.host.trim().to_owned();
                     let host_name = if self.ui.ssh_host_form.name.trim().is_empty() {
@@ -2488,6 +2601,7 @@ fn apply_parsed_ssh_cmd(form: &mut crate::port_forward::PortForwardForm, ssh_hos
 #[allow(clippy::too_many_arguments)]
 fn render_listen_scope_and_port(
     ui: &mut egui::Ui,
+    section_title: &str,
     form: &mut crate::port_forward::PortForwardForm,
     pf_error: &mut Option<String>,
     parsed_json: Option<&serde_json::Value>,
@@ -2495,7 +2609,7 @@ fn render_listen_scope_and_port(
     ssh_forwards: &[SshForward],
     lan_warn_text: &str,
 ) {
-    ui.label("本机监听范围与端口");
+    ui.label(section_title);
     let mut focus_custom_listen = false;
     ui.horizontal_wrapped(|ui| {
         let is_local = form.listen.trim() == crate::port_forward::LISTEN_LOCAL;
@@ -2520,40 +2634,61 @@ fn render_listen_scope_and_port(
             focus_custom_listen = true;
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("监听 IP");
-        let ip_w = (ui.available_width() - 315.0).max(120.0);
-        let listen_resp =
-            crate::widgets::singleline_select_all(ui, &mut form.listen, ip_w, "127.0.0.1");
-        if focus_custom_listen {
-            crate::widgets::focus_and_select_all(ui.ctx(), &listen_resp, &form.listen);
-        }
-        if listen_resp.changed() {
-            let trimmed = form.listen.trim();
-            form.custom_listen = trimmed != crate::port_forward::LISTEN_LOCAL
-                && trimmed != crate::port_forward::LISTEN_LAN;
-            *pf_error = None;
-        }
-        ui.label("本机端口");
-        if crate::widgets::singleline_select_all(ui, &mut form.local_port, 90.0, "15432").changed()
-        {
-            *pf_error = None;
-        }
-        let target_port_ok = form
-            .target_port
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|p| *p > 0);
-        if ui
-            .add_enabled(target_port_ok.is_some(), egui::Button::new("同目标端口"))
-            .clicked()
-            && let Some(tp) = target_port_ok
-        {
-            form.local_port = tp.to_string();
-            *pf_error = None;
-        }
-    });
+    let local_port_w = 90.0;
+    let gap = ui.spacing().item_spacing.x;
+    let trail_w = crate::widgets::measure_label_width(ui, "本机端口")
+        + gap
+        + local_port_w
+        + gap
+        + crate::widgets::measure_button_width(ui, "同目标端口", false);
+    let mut listen_state = (&mut *form, &mut *pf_error);
+    crate::widgets::responsive_input_row(
+        ui,
+        &mut listen_state,
+        Some("监听 IP"),
+        trail_w,
+        120.0,
+        |ui, (form, pf_error), ip_w| {
+            let listen_resp =
+                crate::widgets::singleline_select_all(ui, &mut form.listen, ip_w, "127.0.0.1");
+            if focus_custom_listen {
+                crate::widgets::focus_and_select_all(ui.ctx(), &listen_resp, &form.listen);
+            }
+            if listen_resp.changed() {
+                let trimmed = form.listen.trim();
+                form.custom_listen = trimmed != crate::port_forward::LISTEN_LOCAL
+                    && trimmed != crate::port_forward::LISTEN_LAN;
+                **pf_error = None;
+            }
+        },
+        |ui, (form, pf_error)| {
+            ui.label("本机端口");
+            if crate::widgets::singleline_select_all(
+                ui,
+                &mut form.local_port,
+                local_port_w,
+                "15432",
+            )
+            .changed()
+            {
+                **pf_error = None;
+            }
+            let target_port_ok = form
+                .target_port
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0);
+            if ui
+                .add_enabled(target_port_ok.is_some(), egui::Button::new("同目标端口"))
+                .clicked()
+                && let Some(tp) = target_port_ok
+            {
+                form.local_port = tp.to_string();
+                **pf_error = None;
+            }
+        },
+    );
     if !crate::port_forward::is_loopback_listen(&form.listen)
         && form.listen.trim().parse::<std::net::IpAddr>().is_ok()
     {
@@ -2601,5 +2736,214 @@ fn resource_note(note: &str) -> String {
             }
             _ => note.into(),
         }
+    }
+}
+
+impl App {
+    fn app_update_dialog_contents(&mut self, ui: &mut egui::Ui) -> bool {
+        let info = self.ui.update.available.clone().or_else(|| {
+            self.ui
+                .update
+                .staged
+                .as_ref()
+                .map(|staged| staged.info.clone())
+        });
+        let subtitle = match &info {
+            Some(info) => format!(
+                "v{} -> v{} · 仅更新 Proxy Pilot 本体，保留配置与数据目录",
+                env!("CARGO_PKG_VERSION"),
+                info.version
+            ),
+            None => format!(
+                "当前版本 v{} · 仅更新 Proxy Pilot 本体",
+                env!("CARGO_PKG_VERSION")
+            ),
+        };
+        dialog_title(ui, "Proxy Pilot 更新", &subtitle);
+
+        let mut trigger_download = false;
+        let mut cancel_download = false;
+        let mut skip_version: Option<String> = None;
+        let mut trigger_restart = false;
+        let mut trigger_check = false;
+        let mut keep_open = true;
+
+        egui::ScrollArea::vertical()
+            .id_salt("app-update-body")
+            .max_height((ui.ctx().content_rect().height() - 250.0).clamp(160.0, 360.0))
+            .show(ui, |ui| {
+                if let Some(info) = &info {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("版本：v{}", info.version)).strong());
+                        if info.prerelease {
+                            crate::widgets::badge(ui, "预览版", crate::widgets::BadgeTone::Warn);
+                        } else {
+                            crate::widgets::badge(ui, "正式版", crate::widgets::BadgeTone::Accent);
+                        }
+                        if info.asset_size > 0 {
+                            crate::widgets::badge(
+                                ui,
+                                &crate::updater::format_bytes(info.asset_size),
+                                crate::widgets::BadgeTone::Muted,
+                            );
+                        }
+                    });
+                    if !info.published_at.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "发布时间：{} · 分发包：{}",
+                                info.published_at, info.asset_name
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    crate::widgets::subcard(ui, None, false, |ui| {
+                        let notes = if info.body.trim().is_empty() {
+                            "该版本未附带更新说明，可点击「打开发布页」查看完整记录。"
+                        } else {
+                            info.body.trim()
+                        };
+                        ui.add(egui::Label::new(RichText::new(notes).small()).wrap());
+                    });
+                    ui.add_space(8.0);
+                }
+
+                match self.ui.update.phase {
+                    UpdatePhase::Checking => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spinner();
+                            ui.label("正在通过 HTTPS 连接 GitHub Releases 检查更新…");
+                        });
+                    }
+                    UpdatePhase::Available => {
+                        crate::widgets::banner_box(
+                            ui,
+                            crate::widgets::BadgeTone::Accent,
+                            "将通过 HTTPS 下载安装包并核对同版本 SHA256SUMS，下载期间不会中断现有代理或 SSH 隧道。",
+                        );
+                    }
+                    UpdatePhase::Downloading => {
+                        let downloaded = self.ui.update.downloaded_bytes;
+                        let total = self.ui.update.total_bytes;
+                        let progress = match total {
+                            Some(t) if t > 0 => (downloaded as f32 / t as f32).clamp(0.0, 1.0),
+                            _ => 0.0,
+                        };
+                        ui.add(egui::ProgressBar::new(progress).show_percentage());
+                        let total_str = total
+                            .map(crate::updater::format_bytes)
+                            .unwrap_or_else(|| "未知大小".into());
+                        ui.label(
+                            RichText::new(format!(
+                                "正在下载并计算 SHA-256：{} / {}",
+                                crate::updater::format_bytes(downloaded),
+                                total_str
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    UpdatePhase::ReadyToInstall => {
+                        if let Some(staged) = &self.ui.update.staged {
+                            crate::widgets::banner_box(
+                                ui,
+                                crate::widgets::BadgeTone::Success,
+                                &format!(
+                                    "v{} 已下载并完成 SHA-256 校验；点击「立即重启并更新」后将安全停止后台并替换程序，重启后自动恢复运行状态。",
+                                    staged.info.version
+                                ),
+                            );
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("SHA-256：{}", staged.sha256))
+                                        .small()
+                                        .monospace()
+                                        .weak(),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                    UpdatePhase::Error => {
+                        let err = self
+                            .ui
+                            .update
+                            .error
+                            .as_deref()
+                            .unwrap_or("检查或下载更新时发生错误。");
+                        crate::widgets::banner_box(ui, crate::widgets::BadgeTone::Danger, err);
+                    }
+                    UpdatePhase::Idle | UpdatePhase::UpToDate => {
+                        ui.label("当前已是最新版 Proxy Pilot。");
+                    }
+                }
+            });
+
+        dialog_actions(ui);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("稍后").clicked() {
+                keep_open = false;
+            }
+            if matches!(self.ui.update.phase, UpdatePhase::Available)
+                && let Some(ref info) = info
+                && ui.button("跳过此版本").clicked()
+            {
+                skip_version = Some(info.version.clone());
+            }
+            let release_url = info
+                .as_ref()
+                .map(|i| i.html_url.as_str())
+                .filter(|u| !u.is_empty())
+                .unwrap_or(crate::updater::RELEASES_PAGE_URL);
+            if ui.button("打开发布页").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(release_url));
+            }
+            match self.ui.update.phase {
+                UpdatePhase::Available if primary(ui, "下载更新", true) => {
+                    trigger_download = true;
+                }
+                UpdatePhase::Downloading if ui.button("取消下载").clicked() => {
+                    cancel_download = true;
+                }
+                UpdatePhase::ReadyToInstall => {
+                    let can_restart =
+                        !self.busy && !self.shutdown_requested && self.ui.uncertain.is_none();
+                    if primary(ui, "立即重启并更新", can_restart) {
+                        trigger_restart = true;
+                    }
+                }
+                UpdatePhase::Error => {
+                    if info.is_some() {
+                        if primary(ui, "重试下载", true) {
+                            trigger_download = true;
+                        }
+                    } else if primary(ui, "重试检查", true) {
+                        trigger_check = true;
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        if trigger_download {
+            self.start_update_download(Some(ui.ctx().clone()));
+        } else if cancel_download {
+            self.cancel_update_download();
+        } else if let Some(ver) = skip_version {
+            self.skip_update_version(&ver);
+            keep_open = false;
+        } else if trigger_restart {
+            self.begin_restart_to_update();
+            if self.shutdown_requested || self.exit || self.ui.dialog.is_some() {
+                keep_open = false;
+            }
+        } else if trigger_check {
+            self.start_update_check(Some(ui.ctx().clone()), true);
+        }
+
+        keep_open
     }
 }

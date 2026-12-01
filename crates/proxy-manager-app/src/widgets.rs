@@ -12,6 +12,112 @@ pub fn singleline(value: &mut String, width: f32) -> egui::TextEdit<'_> {
         .vertical_align(egui::Align::Center)
 }
 
+/// Measures the un-wrapped horizontal width of a body-style label.
+pub fn measure_label_width(ui: &egui::Ui, text: &str) -> f32 {
+    measure_text_width(ui, egui::WidgetText::from(text), egui::TextStyle::Body)
+}
+
+/// Measures the un-wrapped horizontal width of arbitrary styled widget text.
+pub fn measure_text_width(
+    ui: &egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    style: egui::TextStyle,
+) -> f32 {
+    text.into()
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+        .size()
+        .x
+}
+
+/// Measures the outer horizontal width of a standard `egui::Button` (or `primary` button).
+pub fn measure_button_width(ui: &egui::Ui, text: &str, strong: bool) -> f32 {
+    let mut rich = egui::RichText::new(text);
+    if strong {
+        rich = rich.strong();
+    }
+    let text_w = measure_text_width(ui, rich, egui::TextStyle::Button);
+    text_w + ui.spacing().button_padding.x * 2.0
+}
+
+/// Measures the outer horizontal width of a checkbox with its label.
+pub fn measure_checkbox_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.spacing().icon_width + ui.spacing().icon_spacing + measure_label_width(ui, text) + 4.0
+}
+
+/// Renders a `ComboBox` whose outer width is fixed to `width` and truncates long selected text.
+pub fn exact_width_combo_box<R>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    width: f32,
+    selected_text: impl Into<egui::WidgetText>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let width = width.max(48.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, CONTROL_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            egui::ComboBox::from_id_salt(id_salt)
+                .width(width)
+                .truncate()
+                .selected_text(selected_text)
+                .show_ui(ui, add_contents)
+        },
+    )
+    .inner
+}
+
+/// Renders a single-row `[leading_label] + [flex input] + [trailing controls]` form row
+/// using exact font-measured widths, falling back cleanly to 2 rows on narrow viewports
+/// without ever separating `leading_label` from `input`.
+pub fn responsive_input_row<S, R>(
+    ui: &mut egui::Ui,
+    state: &mut S,
+    leading_label: Option<&str>,
+    trailing_width: f32,
+    min_input_width: f32,
+    input: impl FnOnce(&mut egui::Ui, &mut S, f32) -> R,
+    trailing: impl FnOnce(&mut egui::Ui, &mut S),
+) -> R {
+    let avail = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let lead_w = leading_label.map_or(0.0, |l| measure_label_width(ui, l) + gap);
+    let trail_total = if trailing_width > 0.0 {
+        gap + trailing_width
+    } else {
+        0.0
+    };
+    if avail - lead_w - trail_total >= min_input_width {
+        ui.horizontal(|ui| {
+            if let Some(label) = leading_label {
+                ui.label(label);
+            }
+            let exact_w = (ui.available_width() - trail_total).max(min_input_width);
+            let res = input(ui, state, exact_w);
+            if trailing_width > 0.0 {
+                trailing(ui, state);
+            }
+            res
+        })
+        .inner
+    } else {
+        let res = if let Some(label) = leading_label {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let exact_w = ui.available_width().max(80.0);
+                input(ui, state, exact_w)
+            })
+            .inner
+        } else {
+            input(ui, state, avail.max(80.0))
+        };
+        if trailing_width > 0.0 {
+            ui.horizontal_wrapped(|ui| trailing(ui, state));
+        }
+        res
+    }
+}
+
 /// Selects all existing characters inside a `TextEdit` so the next keystroke replaces them.
 pub fn select_all_text(
     ctx: &egui::Context,
@@ -483,8 +589,13 @@ fn render_badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone, monospace: bool)
     if monospace {
         rich = rich.monospace();
     }
-    let max_text_w = if ui.max_rect().width().is_finite() {
-        (ui.max_rect().width() - 18.0).max(48.0)
+    let container_w = if ui.layout().main_wrap() {
+        ui.max_rect().width()
+    } else {
+        ui.available_width().min(ui.max_rect().width())
+    };
+    let max_text_w = if container_w.is_finite() {
+        (container_w - 18.0).max(48.0)
     } else {
         f32::INFINITY
     };
@@ -521,6 +632,18 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
 
 pub fn mono_badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
     render_badge(ui, text, tone, true);
+}
+
+pub fn clickable_badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) -> egui::Response {
+    let (fg, bg, border) = tone_palette(ui, tone);
+    let rich = egui::RichText::new(text).small().strong().color(fg);
+    ui.add(
+        egui::Button::new(rich)
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0_f32, border))
+            .corner_radius(egui::CornerRadius::same(255))
+            .min_size(egui::Vec2::ZERO),
+    )
 }
 
 pub fn clickable_mono_badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) -> egui::Response {

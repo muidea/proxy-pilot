@@ -405,24 +405,34 @@ impl App {
                 )
                 .wrap(),
             );
-            ui.horizontal_wrapped(|ui| {
-                let url_w = (ui.available_width() - 120.0).clamp(160.0, 420.0);
-                crate::widgets::singleline_select_all(
-                    ui,
-                    &mut self.ui.probe_adhoc_url,
-                    url_w,
-                    proxy_model::DEFAULT_PROXY_PROBE_URL,
-                );
-                if ui
-                    .add_enabled(
-                        can_probe && !self.ui.probe_adhoc_url.trim().is_empty(),
-                        egui::Button::new("测试此地址"),
-                    )
-                    .clicked()
-                {
-                    trigger_adhoc = true;
-                }
-            });
+            let adhoc_btn_w = crate::widgets::measure_button_width(ui, "测试此地址", false);
+            let mut adhoc_state = (&mut self.ui.probe_adhoc_url, &mut trigger_adhoc);
+            crate::widgets::responsive_input_row(
+                ui,
+                &mut adhoc_state,
+                None,
+                adhoc_btn_w,
+                160.0,
+                |ui, (url_buf, _), url_w| {
+                    crate::widgets::singleline_select_all(
+                        ui,
+                        url_buf,
+                        url_w,
+                        proxy_model::DEFAULT_PROXY_PROBE_URL,
+                    );
+                },
+                |ui, (url_buf, trigger)| {
+                    if ui
+                        .add_enabled(
+                            can_probe && !url_buf.trim().is_empty(),
+                            egui::Button::new("测试此地址"),
+                        )
+                        .clicked()
+                    {
+                        **trigger = true;
+                    }
+                },
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("常用预设：").small().weak());
                 for (preset, title) in [
@@ -1352,35 +1362,45 @@ impl App {
                 .small()
                 .weak(),
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("主机");
-                let host_w = if ui.max_rect().width().is_finite() {
-                    (ui.max_rect().width() * 0.42).clamp(180.0, 360.0)
-                } else {
-                    260.0
-                };
-                ui.add(singleline(&mut self.ui.latency_host, host_w));
-                ui.label("端口");
-                ui.add(singleline(&mut self.ui.latency_port, 80.0));
-                if primary(
-                    ui,
-                    "开始探测",
-                    self.ui.connected
-                        && !self.busy
-                        && !self.ui.latency_host.trim().is_empty()
-                        && !self.ui.latency_port.trim().is_empty(),
-                ) {
-                    match self.ui.latency_port.trim().parse::<u16>() {
-                        Ok(port) if port > 0 => {
-                            self.send(Command::TestLatency {
-                                host: self.ui.latency_host.trim().into(),
-                                port,
-                            });
+            let port_w = 84.0;
+            let gap = ui.spacing().item_spacing.x;
+            let trail_w = crate::widgets::measure_label_width(ui, "端口")
+                + gap
+                + port_w
+                + gap
+                + crate::widgets::measure_button_width(ui, "开始探测", true);
+            crate::widgets::responsive_input_row(
+                ui,
+                self,
+                Some("主机"),
+                trail_w,
+                150.0,
+                |ui, app, host_w| {
+                    ui.add(singleline(&mut app.ui.latency_host, host_w));
+                },
+                |ui, app| {
+                    ui.label("端口");
+                    ui.add(singleline(&mut app.ui.latency_port, port_w));
+                    if primary(
+                        ui,
+                        "开始探测",
+                        app.ui.connected
+                            && !app.busy
+                            && !app.ui.latency_host.trim().is_empty()
+                            && !app.ui.latency_port.trim().is_empty(),
+                    ) {
+                        match app.ui.latency_port.trim().parse::<u16>() {
+                            Ok(port) if port > 0 => {
+                                app.send(Command::TestLatency {
+                                    host: app.ui.latency_host.trim().into(),
+                                    port,
+                                });
+                            }
+                            _ => app.message = "端口必须是 1–65535 的数字。".into(),
                         }
-                        _ => self.message = "端口必须是 1–65535 的数字。".into(),
                     }
-                }
-            });
+                },
+            );
             if let Ok(result) = serde_json::from_str::<serde_json::Value>(&self.ui.latency_result) {
                 ui.separator();
                 line(ui, "目标地址", result["address"].as_str().unwrap_or("未知"));
@@ -1573,32 +1593,48 @@ impl App {
             });
             ui.add_space(6.0);
         }
-        let search_width = (ui.available_width() - 312.0).max(120.0);
-        ui.horizontal(|ui| {
-            ui.label("搜索");
-            ui.add(
-                singleline(&mut self.ui.log_search, search_width).hint_text("搜索消息或请求 ID"),
-            );
-            egui::ComboBox::from_id_salt("log-level")
-                .width(110.0)
-                .selected_text(&self.ui.log_level)
-                .show_ui(ui, |ui| {
-                    for level in ["全部", "信息", "警告", "错误", "未标级别"] {
-                        ui.selectable_value(&mut self.ui.log_level, level.into(), level);
-                    }
-                });
-            ui.add_enabled_ui(!self.ui.logs_paused, |ui| {
-                egui::ComboBox::from_id_salt("log-source")
-                    .width(130.0)
-                    .selected_text(["全部来源", "界面操作", "Core 输出"][self.ui.log_source])
-                    .show_ui(ui, |ui| {
-                        for (i, label) in ["全部来源", "界面操作", "Core 输出"].iter().enumerate()
-                        {
-                            ui.selectable_value(&mut self.ui.log_source, i, *label);
+        let combo_trail_w = 110.0 + ui.spacing().item_spacing.x + 130.0;
+        crate::widgets::responsive_input_row(
+            ui,
+            self,
+            Some("搜索"),
+            combo_trail_w,
+            120.0,
+            |ui, app, search_width| {
+                ui.add(
+                    singleline(&mut app.ui.log_search, search_width).hint_text("搜索消息或请求 ID"),
+                );
+            },
+            |ui, app| {
+                let selected_level = app.ui.log_level.clone();
+                crate::widgets::exact_width_combo_box(
+                    ui,
+                    "log-level",
+                    110.0,
+                    selected_level,
+                    |ui| {
+                        for level in ["全部", "信息", "警告", "错误", "未标级别"] {
+                            ui.selectable_value(&mut app.ui.log_level, level.into(), level);
                         }
-                    });
-            });
-        });
+                    },
+                );
+                ui.add_enabled_ui(!app.ui.logs_paused, |ui| {
+                    crate::widgets::exact_width_combo_box(
+                        ui,
+                        "log-source",
+                        130.0,
+                        ["全部来源", "界面操作", "Core 输出"][app.ui.log_source],
+                        |ui| {
+                            for (i, label) in
+                                ["全部来源", "界面操作", "Core 输出"].iter().enumerate()
+                            {
+                                ui.selectable_value(&mut app.ui.log_source, i, *label);
+                            }
+                        },
+                    );
+                });
+            },
+        );
         let search = self.ui.log_search.to_lowercase();
         let rows: Vec<_> = self
             .log_rows()
@@ -1701,8 +1737,15 @@ impl App {
             }
             egui::ScrollArea::vertical()
                 .max_height(log_height)
+                .auto_shrink([false, false])
                 .id_salt("log-content")
                 .show(ui, |ui| {
+                    let copy_w = crate::widgets::measure_text_width(
+                        ui,
+                        RichText::new("复制").small(),
+                        egui::TextStyle::Small,
+                    ) + 18.0
+                        + ui.spacing().item_spacing.x;
                     for (idx, (level, text)) in rows.iter().enumerate() {
                         let color = if level == "错误" {
                             ui.visuals().error_fg_color
@@ -1712,8 +1755,8 @@ impl App {
                             ui.visuals().text_color()
                         };
                         ui.push_id(idx, |ui| {
-                            ui.horizontal(|ui| {
-                                let text_width = (ui.available_width() - 68.0).max(120.0);
+                            ui.horizontal_top(|ui| {
+                                let text_width = (ui.available_width() - copy_w).max(120.0);
                                 ui.allocate_ui(egui::vec2(text_width, 0.0), |ui| {
                                     ui.add(
                                         egui::Label::new(

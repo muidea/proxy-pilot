@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag matching Cargo.toml workspace version (e.g. v0.1.1-rc.53)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release metadata
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}".Trim()
+          } else {
+            "${{ github.ref_name }}".Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Release tag must not be empty."
+          }
+
+          $version = (python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version'])").Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
+            throw "Unable to read [workspace.package].version from Cargo.toml."
+          }
+          $expectedTag = "v$version"
+          if ($tag -ne $expectedTag) {
+            throw "Release tag '$tag' does not match Cargo.toml workspace version '$expectedTag'."
+          }
+
+          $notesPath = "docs/releases/$tag.md"
+          if (-not (Test-Path $notesPath)) {
+            throw "Missing release notes file '$notesPath'."
+          }
+
+          $isPrerelease = if ($tag.Contains("-")) { "true" } else { "false" }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          "NOTES_PATH=$notesPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8
+          Write-Host "Validated release tag=$tag version=$version prerelease=$isPrerelease"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace --locked -- --test-threads=4
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked
+
+      - name: Package Windows release bundle
+        shell: pwsh
+        run: |
+          python scripts/package-windows.py --binary-dir target/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxy-pilot-windows-x64
+          path: |
+            dist/proxy-pilot-*.zip
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zipPath = "dist/proxy-pilot-$($env:VERSION)-windows-x64.zip"
+          $sumsPath = "dist/SHA256SUMS"
+          if (-not (Test-Path $zipPath)) { throw "Missing package archive '$zipPath'." }
+          if (-not (Test-Path $sumsPath)) { throw "Missing checksum manifest '$sumsPath'." }
+
+          $null = & gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "GitHub Release '$($env:TAG)' already exists; bump version before releasing again."
+          }
+
+          $ghArgs = @(
+            "release", "create", $env:TAG,
+            $zipPath,
+            $sumsPath,
+            "--title", "Proxy Pilot $($env:TAG)",
+            "--notes-file", $env:NOTES_PATH
+          )
+          if ($env:IS_PRERELEASE -eq "true") {
+            $ghArgs += "--prerelease"
+          }
+          if ("${{ github.event_name }}" -eq "push") {
+            $ghArgs += "--verify-tag"
+          } else {
+            $ghArgs += @("--target", "${{ github.sha }}")
+          }
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -10,9 +10,30 @@ pub enum ExitDefault {
     Shutdown,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Prerelease,
+}
+
+impl Default for UpdateChannel {
+    fn default() -> Self {
+        if env!("CARGO_PKG_VERSION").contains('-') {
+            Self::Prerelease
+        } else {
+            Self::Stable
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 pub use proxy_model::PausedPortForward;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Workspace {
     #[serde(default)]
     pub names: BTreeMap<String, String>,
@@ -45,6 +66,41 @@ pub struct Workspace {
     /// Whether the Overview page displays the "最近活动与版本" card (hidden by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overview_show_activity: bool,
+    /// Whether Proxy Pilot automatically checks GitHub Releases on startup (notify-only, never auto-downloads).
+    #[serde(default = "default_true")]
+    pub update_auto_check: bool,
+    /// Selected release channel for update checks.
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
+    /// Version skipped by user so it no longer highlights in the top bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_skipped_version: Option<String>,
+    /// Unix timestamp (seconds) of the last automatic/manual update check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_last_checked_utc: Option<u64>,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            names: BTreeMap::new(),
+            node_names: BTreeMap::new(),
+            port_forward_names: BTreeMap::new(),
+            paused_port_forwards: BTreeMap::new(),
+            asset_roots: BTreeMap::new(),
+            pac: BTreeMap::new(),
+            proxy_modes: BTreeMap::new(),
+            last_core_running: false,
+            last_proxy_mode: proxy_model::ProxyMode::default(),
+            last_pac: None,
+            exit_default: ExitDefault::default(),
+            overview_show_activity: false,
+            update_auto_check: true,
+            update_channel: UpdateChannel::default(),
+            update_skipped_version: None,
+            update_last_checked_utc: None,
+        }
+    }
 }
 impl Workspace {
     pub fn load(root: &Path) -> Result<Self> {

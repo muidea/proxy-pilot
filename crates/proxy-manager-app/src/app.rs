@@ -105,6 +105,15 @@ pub struct App {
     activation: Option<crate::single_instance::ActivationHandle>,
     history: Vec<Generation>,
     failed_request: Option<String>,
+    auto_update_enabled: bool,
+    startup_background: bool,
+    next_auto_check_at: Instant,
+    update_check_manual: bool,
+    update_rx: Option<mpsc::Receiver<crate::updater::UpdateEvent>>,
+    update_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pending_update_launch: Option<(PathBuf, PathBuf)>,
+    post_update_restore_core: bool,
+    post_update_resume_ssh: Vec<String>,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -266,6 +275,9 @@ impl App {
                 app.message = format!("界面资料无法读取，原文件已保留：{error}");
             }
         }
+        app.auto_update_enabled = true;
+        app.startup_background = background;
+        app.load_post_update_feedback();
         #[cfg(windows)]
         {
             app.tray = crate::tray::Tray::new(wakeup).ok();
@@ -343,6 +355,15 @@ impl App {
             activation: None,
             history: vec![],
             failed_request: None,
+            auto_update_enabled: false,
+            startup_background: false,
+            next_auto_check_at: Instant::now() + crate::updater::AUTO_CHECK_DELAY,
+            update_check_manual: false,
+            update_rx: None,
+            update_cancel: None,
+            pending_update_launch: None,
+            post_update_restore_core: false,
+            post_update_resume_ssh: vec![],
             #[cfg(windows)]
             tray: None,
         }
@@ -713,7 +734,7 @@ impl App {
     }
     fn maybe_restore_core(&mut self) {
         if !self.ui.settings_loaded
-            || !self.settings.restore_last_state
+            || (!self.settings.restore_last_state && !self.post_update_restore_core)
             || self.ui.restore_attempted
             || self.busy
             || self.shutdown_requested
@@ -763,6 +784,7 @@ impl App {
             }
         };
         self.ui.restore_attempted = true;
+        self.post_update_restore_core = false;
         self.message = message.into();
         self.send_command(command, true);
     }
@@ -1026,6 +1048,13 @@ impl App {
                     if command.is_write() {
                         self.ui.pending_followups.clear();
                         self.failed_request = Some(response.request_id);
+                        if matches!(command, Command::Shutdown) {
+                            self.shutdown_requested = false;
+                            if self.pending_update_launch.take().is_some() {
+                                self.ui.update.phase = ui::UpdatePhase::Error;
+                                self.ui.update.error = Some(self.message.clone());
+                            }
+                        }
                         if command.is_ssh_command() {
                             self.send(Command::GetSshState);
                         } else {
@@ -1437,7 +1466,25 @@ impl App {
                         }
                         Command::Shutdown => {
                             self.shutdown_requested = false;
-                            self.request_exit(ui::ExitKind::Gui);
+                            if let Some((runner_exe, plan_path)) = self.pending_update_launch.take()
+                            {
+                                match crate::updater::spawn_detached_updater(
+                                    &runner_exe,
+                                    &plan_path,
+                                ) {
+                                    Ok(()) => {
+                                        self.exit = true;
+                                    }
+                                    Err(error) => {
+                                        let msg = format!("无法启动更新程序：{error}");
+                                        self.ui.update.phase = ui::UpdatePhase::Error;
+                                        self.ui.update.error = Some(msg.clone());
+                                        self.message = msg;
+                                    }
+                                }
+                            } else {
+                                self.request_exit(ui::ExitKind::Gui);
+                            }
                         }
                         Command::CreateProfile { .. } => {
                             if let Ok(profile) = serde_json::from_value(value) {
@@ -1748,6 +1795,423 @@ impl App {
             self.send(Command::Shutdown);
         }
     }
+    fn load_post_update_feedback(&mut self) {
+        let last_result = crate::updater::take_last_update_result(&self.root);
+        let post_state = crate::updater::take_post_update_state(&self.root);
+        crate::updater::cleanup_update_artifacts(&self.root);
+        let mut restore_state = None;
+        match last_result {
+            Some(crate::updater::UpdateResult::Succeeded {
+                from_version,
+                to_version,
+            }) => {
+                if self.ui.workspace.update_skipped_version.as_deref() == Some(to_version.as_str())
+                {
+                    self.ui.workspace.update_skipped_version = None;
+                    self.save_workspace();
+                }
+                let msg = format!("已成功从 v{from_version} 更新到 v{to_version}。");
+                self.ui.update.last_result_banner = Some((true, msg.clone()));
+                self.message = msg;
+                restore_state = post_state;
+            }
+            Some(crate::updater::UpdateResult::Failed {
+                from_version,
+                to_version,
+                error,
+                rolled_back,
+            }) => {
+                let msg = if rolled_back {
+                    format!("未能更新到 v{to_version}（{error}），已自动回滚到 v{from_version}。")
+                } else {
+                    format!("未能完成向 v{to_version} 的更新：{error}")
+                };
+                self.ui.update.last_result_banner = Some((false, msg.clone()));
+                self.message = msg;
+                restore_state = post_state;
+            }
+            None => {}
+        }
+        if let Some(post_state) = restore_state {
+            if post_state.restore_core_running {
+                self.post_update_restore_core = true;
+                self.ui.workspace.last_core_running = true;
+                self.ui.workspace.last_proxy_mode = post_state.restore_proxy_mode;
+                if let Some(pac) = post_state.restore_pac {
+                    self.ui.workspace.last_pac = Some(pac);
+                }
+            }
+            self.post_update_resume_ssh = post_state.resume_ssh_forwards;
+        }
+    }
+    fn maybe_resume_post_update_ssh(&mut self) {
+        if self.post_update_resume_ssh.is_empty()
+            || !self.ui.connected
+            || !self.ui.ssh_loaded
+            || self.busy
+            || self.shutdown_requested
+            || self.ui.uncertain.is_some()
+            || self.write_blocker().is_some()
+        {
+            return;
+        }
+        let ids = std::mem::take(&mut self.post_update_resume_ssh);
+        for id in ids {
+            if self.ui.ssh_state.forwards.iter().any(|f| f.id == id)
+                && !self.ui.ssh_state.runtime.iter().any(|r| {
+                    r.forward_id == id
+                        && matches!(
+                            r.state,
+                            SshForwardState::Running | SshForwardState::Connecting
+                        )
+                })
+            {
+                self.enqueue_write(Command::StartSshForward { id });
+            }
+        }
+    }
+    fn local_http_proxy_addr(&self) -> Option<std::net::SocketAddr> {
+        let status = self.status.as_ref()?;
+        if status.core_state != "Running" {
+            return None;
+        }
+        let generation = status.generation.as_ref()?;
+        let runtime_json = self
+            .ui
+            .runtime
+            .as_ref()
+            .filter(|r| r.generation_id == generation.id)
+            .map(|r| r.json.clone())
+            .unwrap_or_else(|| self.active_pac_target().1);
+        self.pac_endpoint_in(&runtime_json, Some(generation.http_inbound_tag.as_str()))
+            .ok()
+            .map(|(_, addr)| addr)
+    }
+    fn maybe_auto_check_updates(&mut self, ctx: &egui::Context) {
+        let now_inst = Instant::now();
+        if !self.auto_update_enabled
+            || !self.ui.workspace.update_auto_check
+            || self.update_rx.is_some()
+            || !matches!(
+                self.ui.update.phase,
+                ui::UpdatePhase::Idle | ui::UpdatePhase::UpToDate
+            )
+            || now_inst < self.next_auto_check_at
+            || (self.startup_background && !self.ui.connected)
+        {
+            return;
+        }
+        let now = crate::updater::current_unix_secs();
+        if crate::updater::is_update_check_due(self.ui.workspace.update_last_checked_utc, now) {
+            self.next_auto_check_at =
+                now_inst + Duration::from_secs(crate::updater::AUTO_CHECK_INTERVAL_SECS);
+            self.start_update_check(Some(ctx.clone()), false);
+        } else if let Some(prev) = self.ui.workspace.update_last_checked_utc {
+            let remaining = crate::updater::AUTO_CHECK_INTERVAL_SECS
+                .saturating_sub(now.saturating_sub(prev))
+                .max(60);
+            self.next_auto_check_at = now_inst + Duration::from_secs(remaining);
+        }
+    }
+    pub(in crate::app) fn start_update_check(
+        &mut self,
+        repaint: Option<egui::Context>,
+        manual: bool,
+    ) {
+        if matches!(
+            self.ui.update.phase,
+            ui::UpdatePhase::Checking | ui::UpdatePhase::Downloading
+        ) {
+            return;
+        }
+        self.update_check_manual = manual;
+        self.ui.update.phase = ui::UpdatePhase::Checking;
+        self.ui.update.error = None;
+        if manual {
+            self.ui.update.staged = None;
+            self.ui.update.downloaded_bytes = 0;
+            self.ui.update.total_bytes = None;
+            self.message = "正在检查 Proxy Pilot 更新…".into();
+        }
+        self.update_rx = Some(crate::updater::spawn_check(
+            self.ui.workspace.update_channel,
+            self.local_http_proxy_addr(),
+            repaint,
+        ));
+    }
+    pub(in crate::app) fn start_update_download(&mut self, repaint: Option<egui::Context>) {
+        if matches!(
+            self.ui.update.phase,
+            ui::UpdatePhase::Checking | ui::UpdatePhase::Downloading
+        ) {
+            return;
+        }
+        let Some(info) = self.ui.update.available.clone() else {
+            return;
+        };
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(install_dir) = exe.parent()
+            && let Err(error) = crate::updater::probe_install_dir_writable(install_dir)
+        {
+            self.ui.update.phase = ui::UpdatePhase::Error;
+            self.ui.update.error = Some(error.clone());
+            self.message = error;
+            return;
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.update_cancel = Some(cancel.clone());
+        self.ui.update.phase = ui::UpdatePhase::Downloading;
+        self.ui.update.downloaded_bytes = 0;
+        self.ui.update.total_bytes = Some(info.asset_size).filter(|&s| s > 0);
+        self.ui.update.staged = None;
+        self.ui.update.error = None;
+        self.message = format!("正在下载 Proxy Pilot v{}…", info.version);
+        self.update_rx = Some(crate::updater::spawn_download_and_stage(
+            self.root.clone(),
+            info,
+            self.local_http_proxy_addr(),
+            cancel,
+            repaint,
+        ));
+    }
+    pub(in crate::app) fn cancel_update_download(&mut self) {
+        if let Some(cancel) = self.update_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.update_rx = None;
+        self.ui.update.phase = if self.ui.update.available.is_some() {
+            ui::UpdatePhase::Available
+        } else {
+            ui::UpdatePhase::Idle
+        };
+        self.ui.update.downloaded_bytes = 0;
+        self.ui.update.total_bytes = None;
+        self.ui.update.error = None;
+        self.message = "已取消更新下载。".into();
+    }
+    pub(in crate::app) fn skip_update_version(&mut self, version: &str) {
+        self.ui.workspace.update_skipped_version = Some(version.to_owned());
+        self.save_workspace();
+        self.ui.update.latest_checked = Some(version.to_owned());
+        self.ui.update.available = None;
+        self.ui.update.staged = None;
+        self.ui.update.phase = ui::UpdatePhase::UpToDate;
+        self.ui.update.error = None;
+        if matches!(self.ui.dialog, Some(ui::Dialog::AppUpdate)) {
+            self.ui.dialog = None;
+        }
+        self.message = format!("已跳过 v{version}，后续自动检查将不再提示该版本。");
+    }
+    pub(in crate::app) fn begin_restart_to_update(&mut self) {
+        if self.busy || self.shutdown_requested || self.ui.uncertain.is_some() {
+            self.message = "当前有后台操作正在进行，请稍候再重启更新。".into();
+            return;
+        }
+        let Some(staged) = self.ui.update.staged.clone() else {
+            return;
+        };
+        if !self.drafts_ready_for_exit(ui::ExitKind::Shutdown) {
+            self.message = "存在未保存草稿，请先保存、导出或放弃后再重新点击更新。".into();
+            return;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                let msg = format!("无法定位当前程序路径：{error}");
+                self.ui.update.phase = ui::UpdatePhase::Error;
+                self.ui.update.error = Some(msg.clone());
+                self.message = msg;
+                return;
+            }
+        };
+        let Some(install_dir) = exe.parent() else {
+            let msg = "无法确定当前程序安装目录。".to_owned();
+            self.ui.update.phase = ui::UpdatePhase::Error;
+            self.ui.update.error = Some(msg.clone());
+            self.message = msg;
+            return;
+        };
+        if let Err(error) = crate::updater::probe_install_dir_writable(install_dir) {
+            self.ui.update.phase = ui::UpdatePhase::Error;
+            self.ui.update.error = Some(error.clone());
+            self.message = error;
+            return;
+        }
+        let resume_ssh_forwards = self
+            .ui
+            .ssh_state
+            .runtime
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    SshForwardState::Running | SshForwardState::Connecting
+                )
+            })
+            .map(|r| r.forward_id.clone())
+            .collect();
+        let post_state = crate::updater::PostUpdateState {
+            from_version: env!("CARGO_PKG_VERSION").to_owned(),
+            to_version: staged.info.version.clone(),
+            restore_core_running: self.is_running(),
+            restore_proxy_mode: self
+                .status
+                .as_ref()
+                .and_then(|s| s.generation.as_ref())
+                .map(|g| g.proxy_mode)
+                .unwrap_or(self.ui.workspace.last_proxy_mode),
+            restore_pac: self.ui.workspace.last_pac.clone(),
+            resume_ssh_forwards,
+        };
+        if let Err(error) = crate::updater::save_post_update_state(&self.root, &post_state) {
+            self.ui.update.phase = ui::UpdatePhase::Error;
+            self.ui.update.error = Some(error.clone());
+            self.message = error;
+            return;
+        }
+        let (runner_exe, plan_path) = match crate::updater::prepare_update_launch(
+            install_dir,
+            &self.root,
+            &staged,
+            env!("CARGO_PKG_VERSION"),
+            false,
+        ) {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.ui.update.phase = ui::UpdatePhase::Error;
+                self.ui.update.error = Some(error.clone());
+                self.message = error;
+                return;
+            }
+        };
+        self.ui.dialog = None;
+        if self.ui.connected {
+            self.pending_update_launch = Some((runner_exe, plan_path));
+            self.message = "正在关闭后台服务并准备应用更新…".into();
+            self.request_exit(ui::ExitKind::Shutdown);
+        } else {
+            match crate::updater::spawn_detached_updater(&runner_exe, &plan_path) {
+                Ok(()) => {
+                    self.exit = true;
+                }
+                Err(error) => {
+                    let msg = format!("无法启动更新程序：{error}");
+                    self.ui.update.phase = ui::UpdatePhase::Error;
+                    self.ui.update.error = Some(msg.clone());
+                    self.message = msg;
+                }
+            }
+        }
+    }
+    fn receive_update_events(&mut self, ctx: &egui::Context) {
+        let mut drained = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = &self.update_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => drained.push(ev),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            return;
+        }
+        let mut clear_rx = disconnected;
+        for ev in drained {
+            match ev {
+                crate::updater::UpdateEvent::CheckFinished(result) => {
+                    clear_rx = true;
+                    match result {
+                        Ok(crate::updater::CheckOutcome::UpToDate { latest_checked }) => {
+                            self.ui.workspace.update_last_checked_utc =
+                                Some(crate::updater::current_unix_secs());
+                            self.save_workspace();
+                            self.ui.update.phase = ui::UpdatePhase::UpToDate;
+                            self.ui.update.latest_checked = latest_checked;
+                            self.ui.update.available = None;
+                            self.ui.update.staged = None;
+                            self.ui.update.error = None;
+                            if self.update_check_manual {
+                                self.message = "当前已是最新版 Proxy Pilot。".into();
+                            }
+                        }
+                        Ok(crate::updater::CheckOutcome::Available(info)) => {
+                            self.ui.workspace.update_last_checked_utc =
+                                Some(crate::updater::current_unix_secs());
+                            let skipped = !self.update_check_manual
+                                && self.ui.workspace.update_skipped_version.as_deref()
+                                    == Some(info.version.as_str());
+                            self.save_workspace();
+                            if skipped {
+                                self.ui.update.phase = ui::UpdatePhase::UpToDate;
+                                self.ui.update.latest_checked = Some(info.version);
+                                self.ui.update.available = None;
+                                self.ui.update.staged = None;
+                                self.ui.update.error = None;
+                            } else {
+                                let ver = info.version.clone();
+                                self.ui.update.latest_checked = Some(ver.clone());
+                                self.ui.update.available = Some(info);
+                                self.ui.update.staged = None;
+                                self.ui.update.phase = ui::UpdatePhase::Available;
+                                self.ui.update.error = None;
+                                if self.update_check_manual {
+                                    self.message =
+                                        format!("发现新版本 Proxy Pilot v{ver}，可下载更新。");
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if self.update_check_manual {
+                                self.ui.update.phase = ui::UpdatePhase::Error;
+                                self.ui.update.error = Some(error.clone());
+                                self.message = error;
+                            } else {
+                                self.ui.update.phase = ui::UpdatePhase::Idle;
+                                self.next_auto_check_at =
+                                    Instant::now() + Duration::from_secs(3600);
+                            }
+                        }
+                    }
+                }
+                crate::updater::UpdateEvent::DownloadProgress { downloaded, total } => {
+                    self.ui.update.downloaded_bytes = downloaded;
+                    if total.is_some() {
+                        self.ui.update.total_bytes = total;
+                    }
+                    ctx.request_repaint();
+                }
+                crate::updater::UpdateEvent::DownloadFinished(result) => {
+                    clear_rx = true;
+                    self.update_cancel = None;
+                    match result {
+                        Ok(staged) => {
+                            let ver = staged.info.version.clone();
+                            self.ui.update.available = Some(staged.info.clone());
+                            self.ui.update.staged = Some(staged);
+                            self.ui.update.phase = ui::UpdatePhase::ReadyToInstall;
+                            self.ui.update.error = None;
+                            self.message = format!(
+                                "Proxy Pilot v{ver} 已下载并完成 SHA-256 校验，可立即重启更新。"
+                            );
+                        }
+                        Err(error) => {
+                            self.ui.update.phase = ui::UpdatePhase::Error;
+                            self.ui.update.error = Some(error.clone());
+                            self.message = error;
+                        }
+                    }
+                }
+            }
+        }
+        if clear_rx {
+            self.update_rx = None;
+        }
+    }
 }
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1761,6 +2225,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.receive_dependencies();
+        self.receive_update_events(ctx);
+        self.maybe_auto_check_updates(ctx);
+        self.maybe_resume_post_update_ssh();
         self.flush_draft_if_due();
         ctx.request_repaint_after(Duration::from_millis(300));
         #[cfg(windows)]

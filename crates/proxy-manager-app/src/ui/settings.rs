@@ -10,6 +10,7 @@ impl App {
                 (SettingsTab::Probe, "代理探测"),
                 (SettingsTab::Appearance, "外观"),
                 (SettingsTab::Storage, "数据与存储"),
+                (SettingsTab::Update, "更新"),
             ] {
                 if crate::widgets::pill_tab(ui, label, self.ui.settings_tab == tab).clicked() {
                     self.ui.settings_tab = tab;
@@ -143,6 +144,7 @@ impl App {
                         .weak(),
                     );
                 }
+                SettingsTab::Update => self.update_settings(ui),
             }
             if matches!(
                 self.ui.settings_tab,
@@ -193,7 +195,7 @@ impl App {
                 .weak(),
             );
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.label("官方版本");
             ui.add(singleline(&mut self.dependency_version, 160.0));
         });
@@ -336,67 +338,72 @@ impl App {
                 "启用自动探测（启动/切换配置就绪后立即检测，并按间隔保持准实时）",
             );
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("前台巡检间隔");
-                let interval_label = format!("每 {} 秒", draft.interval_secs);
-                ui.add_enabled_ui(draft.enabled, |ui| {
-                    egui::ComboBox::from_id_salt("probe-interval-select")
-                        .width(150.0)
-                        .selected_text(interval_label)
-                        .show_ui(ui, |ui| {
+            egui::Grid::new("probe-settings-grid")
+                .num_columns(2)
+                .min_row_height(CONTROL_HEIGHT)
+                .spacing(egui::vec2(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.label("前台巡检间隔");
+                    let interval_label = format!("每 {} 秒", draft.interval_secs);
+                    ui.add_enabled_ui(draft.enabled, |ui| {
+                        crate::widgets::exact_width_combo_box(
+                            ui,
+                            "probe-interval-select",
+                            160.0,
+                            interval_label,
+                            |ui| {
+                                for (secs, label) in [
+                                    (15u64, "每 15 秒"),
+                                    (30, "每 30 秒（推荐）"),
+                                    (60, "每 60 秒"),
+                                    (120, "每 120 秒"),
+                                ] {
+                                    ui.selectable_value(&mut draft.interval_secs, secs, label);
+                                }
+                            },
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.label("单次超时上限");
+                    let timeout_label = format!("{} 秒", draft.timeout_secs);
+                    crate::widgets::exact_width_combo_box(
+                        ui,
+                        "probe-timeout-select",
+                        160.0,
+                        timeout_label,
+                        |ui| {
                             for (secs, label) in [
-                                (15u64, "每 15 秒"),
-                                (30, "每 30 秒（推荐）"),
-                                (60, "每 60 秒"),
-                                (120, "每 120 秒"),
+                                (3u64, "3 秒"),
+                                (5, "5 秒（默认）"),
+                                (8, "8 秒"),
+                                (10, "10 秒"),
                             ] {
-                                ui.selectable_value(&mut draft.interval_secs, secs, label);
+                                ui.selectable_value(&mut draft.timeout_secs, secs, label);
                             }
-                        });
+                        },
+                    );
+                    ui.end_row();
                 });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("单次偶发失败 3 秒后自动复测，连续 2 次失败才标红")
-                            .small()
-                            .weak(),
-                    )
-                    .wrap(),
-                );
-            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new("单次偶发失败 3 秒后自动复测，连续 2 次失败才标红")
+                        .small()
+                        .weak(),
+                )
+                .wrap(),
+            );
             ui.add_space(4.0);
             ui.checkbox(
                 &mut draft.tray_throttle,
                 "主窗口隐藏到系统托盘后降频至 120 秒（重新打开窗口立即补测）",
             );
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("单次超时上限");
-                let timeout_label = format!("{} 秒", draft.timeout_secs);
-                egui::ComboBox::from_id_salt("probe-timeout-select")
-                    .width(130.0)
-                    .selected_text(timeout_label)
-                    .show_ui(ui, |ui| {
-                        for (secs, label) in [
-                            (3u64, "3 秒"),
-                            (5, "5 秒（默认）"),
-                            (8, "8 秒"),
-                            (10, "10 秒"),
-                        ] {
-                            ui.selectable_value(&mut draft.timeout_secs, secs, label);
-                        }
-                    });
-            });
-            ui.add_space(6.0);
             ui.label("默认探测 URL（支持 https:// 与 http://）");
-            let url_width = if ui.max_rect().width().is_finite() {
-                (ui.max_rect().width() - 36.0).clamp(180.0, 520.0)
-            } else {
-                380.0
-            };
             crate::widgets::singleline_select_all(
                 ui,
                 &mut draft.target_url,
-                url_width,
+                ui.available_width(),
                 proxy_model::DEFAULT_PROXY_PROBE_URL,
             );
             ui.horizontal_wrapped(|ui| {
@@ -448,6 +455,280 @@ impl App {
                 let config = self.ui.probe_config_draft.clone();
                 self.send(Command::SaveProxyProbeConfig { config });
                 self.send(Command::CheckProxyAvailability { target_url: None });
+            }
+        });
+    }
+
+    fn update_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("软件更新").strong().size(18.0));
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "通过 GitHub Releases（HTTPS）检查新版本并校验 SHA-256，仅更新 Proxy Pilot 本体；配置、凭据与 Xray Core / 规则库保持不变。",
+                )
+                .small()
+                .weak(),
+            )
+            .wrap(),
+        );
+        ui.separator();
+
+        if let Some((ok, ref msg)) = self.ui.update.last_result_banner.clone() {
+            let tone = if ok {
+                crate::widgets::BadgeTone::Success
+            } else {
+                crate::widgets::BadgeTone::Warn
+            };
+            crate::widgets::banner_box(ui, tone, msg);
+            ui.add_space(4.0);
+            if crate::widgets::compact_button(ui, "关闭提示").clicked() {
+                self.ui.update.last_result_banner = None;
+            }
+            ui.add_space(6.0);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("当前版本").weak());
+            ui.monospace(format!("v{}", env!("CARGO_PKG_VERSION")));
+            let channel_label = match self.ui.workspace.update_channel {
+                crate::workspace::UpdateChannel::Stable => "正式版频道",
+                crate::workspace::UpdateChannel::Prerelease => "预览版频道（含 RC）",
+            };
+            crate::widgets::badge(ui, channel_label, crate::widgets::BadgeTone::Muted);
+        });
+        ui.add_space(8.0);
+
+        let mut auto_check = self.ui.workspace.update_auto_check;
+        if ui
+            .checkbox(
+                &mut auto_check,
+                "启动后自动检查 Proxy Pilot 更新（仅提示，不自动下载）",
+            )
+            .changed()
+        {
+            self.ui.workspace.update_auto_check = auto_check;
+            self.save_workspace();
+        }
+        ui.add_space(6.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("接收版本频道");
+            let current = self.ui.workspace.update_channel;
+            for (channel, label) in [
+                (crate::workspace::UpdateChannel::Stable, "正式版"),
+                (
+                    crate::workspace::UpdateChannel::Prerelease,
+                    "预览版（含 RC）",
+                ),
+            ] {
+                if crate::widgets::seg_button(ui, label, current == channel, true).clicked()
+                    && current != channel
+                {
+                    self.ui.workspace.update_channel = channel;
+                    self.ui.update.staged = None;
+                    self.ui.update.available = None;
+                    self.ui.update.phase = UpdatePhase::Idle;
+                    self.ui.update.error = None;
+                    self.save_workspace();
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        let busy_update = matches!(
+            self.ui.update.phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!busy_update, egui::Button::new("立即检查更新"))
+                .clicked()
+            {
+                self.start_update_check(Some(ui.ctx().clone()), true);
+            }
+            if ui.button("打开发布页").clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE_URL));
+            }
+        });
+        ui.add_space(10.0);
+
+        crate::widgets::subcard(ui, None, false, |ui| match self.ui.update.phase {
+            UpdatePhase::Idle | UpdatePhase::UpToDate => {
+                let status_line = match (&self.ui.update.phase, &self.ui.update.latest_checked) {
+                    (UpdatePhase::UpToDate, Some(ver)) => {
+                        format!("当前已是最新版 Proxy Pilot（已核对 v{ver}）。")
+                    }
+                    (UpdatePhase::UpToDate, None) => "当前已是最新版 Proxy Pilot。".into(),
+                    _ => "尚未检查新版本，可点击上方「立即检查更新」。".into(),
+                };
+                ui.label(status_line);
+                if let Some(ts) = self.ui.workspace.update_last_checked_utc {
+                    ui.label(
+                        RichText::new(format!(
+                            "上次检查：{}",
+                            format_relative_check_time(ts, crate::updater::current_unix_secs())
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
+                if let Some(skipped) = self.ui.workspace.update_skipped_version.clone() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("已忽略提示版本：v{skipped}"))
+                                .small()
+                                .weak(),
+                        );
+                        if crate::widgets::compact_button(ui, "恢复提示").clicked() {
+                            self.ui.workspace.update_skipped_version = None;
+                            self.save_workspace();
+                        }
+                    });
+                }
+            }
+            UpdatePhase::Checking => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label("正在通过 HTTPS 连接 GitHub Releases 检查更新…");
+                });
+            }
+            UpdatePhase::Available => {
+                if let Some(info) = self.ui.update.available.clone() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("发现新版本 v{}", info.version))
+                                .strong()
+                                .size(15.0),
+                        );
+                        if info.prerelease {
+                            crate::widgets::badge(ui, "预览版", crate::widgets::BadgeTone::Warn);
+                        }
+                        crate::widgets::badge(
+                            ui,
+                            &crate::updater::format_bytes(info.asset_size),
+                            crate::widgets::BadgeTone::Muted,
+                        );
+                    });
+                    if !info.published_at.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "发布时间：{} · 安装包：{}",
+                                info.published_at, info.asset_name
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    if !info.body.trim().is_empty() {
+                        ui.add_space(6.0);
+                        let preview: String =
+                            info.body.lines().take(6).collect::<Vec<_>>().join("\n");
+                        ui.add(egui::Label::new(RichText::new(preview).small()).wrap());
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, "下载更新", true) {
+                            self.start_update_download(Some(ui.ctx().clone()));
+                        }
+                        if ui.button("查看详情").clicked() {
+                            self.ui.dialog = Some(Dialog::AppUpdate);
+                        }
+                        if ui.button("跳过此版本").clicked() {
+                            self.skip_update_version(&info.version);
+                        }
+                    });
+                }
+            }
+            UpdatePhase::Downloading => {
+                let target = self
+                    .ui
+                    .update
+                    .available
+                    .as_ref()
+                    .map(|i| i.version.as_str())
+                    .unwrap_or("新版");
+                ui.label(RichText::new(format!("正在下载 v{target} 并实时校验 SHA-256…")).strong());
+                ui.add_space(4.0);
+                let downloaded = self.ui.update.downloaded_bytes;
+                let total = self.ui.update.total_bytes;
+                let progress = match total {
+                    Some(t) if t > 0 => (downloaded as f32 / t as f32).clamp(0.0, 1.0),
+                    _ => 0.0,
+                };
+                ui.add(egui::ProgressBar::new(progress).show_percentage());
+                let total_str = total
+                    .map(crate::updater::format_bytes)
+                    .unwrap_or_else(|| "未知大小".into());
+                ui.label(
+                    RichText::new(format!(
+                        "已下载 {} / {}",
+                        crate::updater::format_bytes(downloaded),
+                        total_str
+                    ))
+                    .small()
+                    .weak(),
+                );
+                ui.add_space(6.0);
+                if ui.button("取消下载").clicked() {
+                    self.cancel_update_download();
+                }
+            }
+            UpdatePhase::ReadyToInstall => {
+                if let Some(staged) = self.ui.update.staged.clone() {
+                    crate::widgets::banner_box(
+                        ui,
+                        crate::widgets::BadgeTone::Success,
+                        &format!(
+                            "v{} 已下载并通过 SHA-256 校验，可随时重启替换程序文件。",
+                            staged.info.version
+                        ),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("SHA-256：{}", staged.sha256))
+                                .small()
+                                .monospace()
+                                .weak(),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    let can_restart =
+                        !self.busy && !self.shutdown_requested && self.ui.uncertain.is_none();
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, "立即重启并更新", can_restart) {
+                            self.begin_restart_to_update();
+                        }
+                        if ui.button("查看详情").clicked() {
+                            self.ui.dialog = Some(Dialog::AppUpdate);
+                        }
+                    });
+                }
+            }
+            UpdatePhase::Error => {
+                let err = self
+                    .ui
+                    .update
+                    .error
+                    .as_deref()
+                    .unwrap_or("检查或下载更新时发生错误。");
+                crate::widgets::banner_box(ui, crate::widgets::BadgeTone::Danger, err);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("重试检查").clicked() {
+                        self.start_update_check(Some(ui.ctx().clone()), true);
+                    }
+                    if self.ui.update.available.is_some() && ui.button("重新下载").clicked() {
+                        self.start_update_download(Some(ui.ctx().clone()));
+                    }
+                    if ui.button("打开发布页").clicked() {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE_URL));
+                    }
+                });
             }
         });
     }
@@ -588,5 +869,18 @@ impl App {
                 }
             });
         });
+    }
+}
+
+fn format_relative_check_time(checked_unix: u64, now_unix: u64) -> String {
+    let diff = now_unix.saturating_sub(checked_unix);
+    if diff < 60 {
+        "刚刚".into()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86_400 {
+        format!("{} 小时前", diff / 3600)
+    } else {
+        format!("{} 天前", diff / 86_400)
     }
 }

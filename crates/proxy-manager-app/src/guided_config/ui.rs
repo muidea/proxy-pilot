@@ -198,40 +198,54 @@ fn entry_picker(
         selected = index.min(count.saturating_sub(1));
     }
     let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        let combo_w = if ui.max_rect().width().is_finite() {
-            (ui.max_rect().width() - 24.0).clamp(110.0, 180.0)
-        } else {
-            160.0
-        };
-        egui::ComboBox::from_id_salt(("entries", path))
-            .width(combo_w)
-            .selected_text(format!("{label} {} / {}", selected + 1, count.max(1)))
-            .show_ui(ui, |ui| {
-                for index in 0..count {
-                    ui.selectable_value(&mut selected, index, format!("{label} {}", index + 1));
+    let add_label = format!("添加{label}");
+    let del_label = format!("删除此{label}");
+    let trail_w = crate::widgets::measure_button_width(ui, &add_label, false)
+        + ui.spacing().item_spacing.x
+        + crate::widgets::measure_button_width(ui, &del_label, false);
+    let mut entry_state = (&mut selected, &mut changed, node);
+    crate::widgets::responsive_input_row(
+        ui,
+        &mut entry_state,
+        None,
+        trail_w,
+        110.0,
+        |ui, (selected, _, _), avail_combo_w| {
+            let combo_w = avail_combo_w.clamp(110.0, 180.0);
+            crate::widgets::exact_width_combo_box(
+                ui,
+                ("entries", path),
+                combo_w,
+                format!("{label} {} / {}", **selected + 1, count.max(1)),
+                |ui| {
+                    for index in 0..count {
+                        ui.selectable_value(*selected, index, format!("{label} {}", index + 1));
+                    }
+                },
+            );
+        },
+        |ui, (selected, changed, node)| {
+            if ui.button(&add_label).clicked() {
+                if node.pointer(path).is_none() {
+                    **changed |= patch(node, path, json!([])).is_ok();
                 }
-            });
-        if ui.button(format!("添加{label}")).clicked() {
-            if node.pointer(path).is_none() {
-                changed |= patch(node, path, json!([])).is_ok();
+                if let Some(entries) = node.pointer_mut(path).and_then(Value::as_array_mut) {
+                    entries.push(seed);
+                    **selected = entries.len() - 1;
+                    **changed = true;
+                }
             }
-            if let Some(entries) = node.pointer_mut(path).and_then(Value::as_array_mut) {
-                entries.push(seed);
-                selected = entries.len() - 1;
-                changed = true;
+            if ui
+                .add_enabled(count > 1, egui::Button::new(&del_label))
+                .clicked()
+                && let Some(entries) = node.pointer_mut(path).and_then(Value::as_array_mut)
+            {
+                entries.remove(**selected);
+                **selected = (**selected).min(entries.len() - 1);
+                **changed = true;
             }
-        }
-        if ui
-            .add_enabled(count > 1, egui::Button::new(format!("删除此{label}")))
-            .clicked()
-            && let Some(entries) = node.pointer_mut(path).and_then(Value::as_array_mut)
-        {
-            entries.remove(selected);
-            selected = selected.min(entries.len() - 1);
-            changed = true;
-        }
-    });
+        },
+    );
     ui.data_mut(|d| d.insert_temp(id, selected));
     (selected, changed)
 }
@@ -651,28 +665,24 @@ fn default_picker_inline(
         return false;
     };
     let mut selected = 0;
-    let combo_w = if ui.max_rect().width().is_finite() {
-        (ui.max_rect().width() - 120.0).clamp(140.0, max_width)
-    } else {
-        max_width
-    };
     ui.label("默认访问方式")
         .on_hover_text("未命中分流规则时采用此方式");
-    egui::ComboBox::from_id_salt("default-node")
-        .width(combo_w)
-        .selected_text(
-            nodes
-                .first()
-                .map(|n| {
-                    format!(
-                        "{} · {}",
-                        node_name(n, names),
-                        n["protocol"].as_str().unwrap_or("未知协议")
-                    )
-                })
-                .unwrap_or_else(|| "请添加节点".into()),
-        )
-        .show_ui(ui, |ui| {
+    let combo_w = ui.available_width().clamp(140.0, max_width);
+    crate::widgets::exact_width_combo_box(
+        ui,
+        "default-node",
+        combo_w,
+        nodes
+            .first()
+            .map(|n| {
+                format!(
+                    "{} · {}",
+                    node_name(n, names),
+                    n["protocol"].as_str().unwrap_or("未知协议")
+                )
+            })
+            .unwrap_or_else(|| "请添加节点".into()),
+        |ui| {
             for (index, node) in nodes.iter().enumerate() {
                 ui.selectable_value(
                     &mut selected,
@@ -684,7 +694,8 @@ fn default_picker_inline(
                     ),
                 );
             }
-        });
+        },
+    );
     set_default(config, selected)
 }
 
@@ -694,7 +705,7 @@ fn default_picker_with_width(
     names: &BTreeMap<String, String>,
     max_width: f32,
 ) -> bool {
-    ui.horizontal_wrapped(|ui| default_picker_inline(ui, config, names, max_width))
+    ui.horizontal(|ui| default_picker_inline(ui, config, names, max_width))
         .inner
 }
 
@@ -720,21 +731,20 @@ fn domain_strategy_picker_inline(ui: &mut egui::Ui, config: &mut Value) -> bool 
         .unwrap_or("AsIs")
         .to_owned();
     let mut selected = original.clone();
-    let combo_w = if ui.max_rect().width().is_finite() {
-        (ui.max_rect().width() - 120.0).clamp(140.0, 180.0)
-    } else {
-        160.0
-    };
     ui.label("域名解析策略")
         .on_hover_text("若配置包含 geoip:cn 等 IP 规则，建议设为 IPIfNonMatch");
-    egui::ComboBox::from_id_salt("/routing/domainStrategy")
-        .width(combo_w)
-        .selected_text(selected.clone())
-        .show_ui(ui, |ui| {
+    let combo_w = ui.available_width().clamp(140.0, 180.0);
+    crate::widgets::exact_width_combo_box(
+        ui,
+        "/routing/domainStrategy",
+        combo_w,
+        selected.clone(),
+        |ui| {
             for (v, label) in choices {
                 ui.selectable_value(&mut selected, (*v).into(), label);
             }
-        });
+        },
+    );
     if original != selected {
         return patch(config, "/routing/domainStrategy", Value::String(selected)).is_ok();
     }
@@ -742,7 +752,7 @@ fn domain_strategy_picker_inline(ui: &mut egui::Ui, config: &mut Value) -> bool 
 }
 
 fn domain_strategy_picker(ui: &mut egui::Ui, config: &mut Value) -> bool {
-    ui.horizontal_wrapped(|ui| domain_strategy_picker_inline(ui, config))
+    ui.horizontal(|ui| domain_strategy_picker_inline(ui, config))
         .inner
 }
 
@@ -1153,8 +1163,17 @@ pub fn edit_routes(
     state: &mut State,
 ) -> Outcome {
     let mut out = Outcome::default();
-    if ui.available_width() >= 580.0 {
-        ui.horizontal_wrapped(|ui| {
+    let gap = ui.spacing().item_spacing.x;
+    let inline_needed = crate::widgets::measure_label_width(ui, "默认访问方式")
+        + gap
+        + 200.0
+        + gap
+        + crate::widgets::measure_label_width(ui, "域名解析策略")
+        + gap
+        + 180.0
+        + 8.0;
+    if ui.available_width() >= inline_needed {
+        ui.horizontal(|ui| {
             out.changed |= default_picker_inline(ui, config, names, 200.0);
             out.changed |= domain_strategy_picker_inline(ui, config);
         });
@@ -1388,13 +1407,16 @@ pub fn edit_routes(
                                     crate::widgets::BadgeTone::Muted,
                                 );
                                 if simple {
-                                    egui::ComboBox::from_id_salt("match-kind")
-                                        .selected_text(if match_kind == "domain" {
+                                    crate::widgets::exact_width_combo_box(
+                                        ui,
+                                        "match-kind",
+                                        116.0,
+                                        if match_kind == "domain" {
                                             "网站 / 域名"
                                         } else {
                                             "IP / CIDR"
-                                        })
-                                        .show_ui(ui, |ui| {
+                                        },
+                                        |ui| {
                                             ui.selectable_value(
                                                 &mut match_kind,
                                                 "domain".into(),
@@ -1405,7 +1427,8 @@ pub fn edit_routes(
                                                 "ip".into(),
                                                 "IP / CIDR",
                                             );
-                                        });
+                                        },
+                                    );
                                 }
                             });
                         },

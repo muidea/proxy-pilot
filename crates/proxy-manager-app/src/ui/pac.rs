@@ -620,40 +620,47 @@ impl App {
                     .iter()
                     .filter(|c| needle.is_empty() || c.name.contains(&needle))
                     .collect();
-                let row_height = 26.0;
-                egui::ScrollArea::vertical()
-                    .id_salt("pac-geosite-scroll")
-                    .max_height(180.0)
-                    .auto_shrink([false, true])
-                    .show_rows(ui, row_height, matches.len(), |ui, range| {
-                        for cat in &matches[range] {
-                            let spec = format!("geosite:{}", cat.name);
-                            let mut checked =
-                                draft.geosites.iter().any(|g| g.eq_ignore_ascii_case(&spec));
-                            let label = if cat.regex_count > 0 {
-                                format!(
-                                    "{}  ({} 域名 · 忽略 {} 正则)",
-                                    cat.name,
-                                    cat.pac_compatible(),
-                                    cat.regex_count
-                                )
-                            } else {
-                                format!("{}  ({} 域名)", cat.name, cat.pac_compatible())
-                            };
-                            if ui.checkbox(&mut checked, label).changed() {
-                                if checked {
-                                    if !draft.geosites.iter().any(|g| g.eq_ignore_ascii_case(&spec))
-                                    {
-                                        draft.geosites.push(spec);
-                                    }
+                let row_height = 24.0;
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("pac-geosite-scroll")
+                        .max_height(180.0)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, row_height, matches.len(), |ui, range| {
+                            for cat in &matches[range] {
+                                let spec = format!("geosite:{}", cat.name);
+                                let mut checked =
+                                    draft.geosites.iter().any(|g| g.eq_ignore_ascii_case(&spec));
+                                let label = if cat.regex_count > 0 {
+                                    format!(
+                                        "{}  ({} 域名 · 忽略 {} 正则)",
+                                        cat.name,
+                                        cat.pac_compatible(),
+                                        cat.regex_count
+                                    )
                                 } else {
-                                    draft.geosites.retain(|g| !g.eq_ignore_ascii_case(&spec));
+                                    format!("{}  ({} 域名)", cat.name, cat.pac_compatible())
+                                };
+                                if ui.checkbox(&mut checked, label).changed() {
+                                    if checked {
+                                        if !draft
+                                            .geosites
+                                            .iter()
+                                            .any(|g| g.eq_ignore_ascii_case(&spec))
+                                        {
+                                            draft.geosites.push(spec);
+                                        }
+                                    } else {
+                                        draft.geosites.retain(|g| !g.eq_ignore_ascii_case(&spec));
+                                    }
+                                    self.ui.pac_compile_key = None;
+                                    changed = true;
                                 }
-                                self.ui.pac_compile_key = None;
-                                changed = true;
                             }
-                        }
-                    });
+                        });
+                });
             });
         }
         if changed {
@@ -680,32 +687,45 @@ impl App {
         );
         ui.add_space(6.0);
 
-        ui.horizontal_wrapped(|ui| {
-            let input_width = (ui.available_width() - 74.0).max(120.0);
-            let response = crate::widgets::singleline_select_all(
-                ui,
-                &mut self.ui.pac_domain_input,
-                input_width,
-                "example.com 或 *.example.com / full:exact.com / geosite:cn",
-            );
-            let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let clicked = ui.button("添加").clicked();
-            if enter || clicked {
-                let added = self.add_pac_domain_for(profile_id, config_json, draft, endpoint);
-                response.request_focus();
-                if !added
-                    && !self.ui.pac_domain_input.is_empty()
-                    && let Some(state) = egui::TextEdit::load_state(ui.ctx(), response.id)
-                {
-                    crate::widgets::select_all_text(
-                        ui.ctx(),
-                        state,
-                        response.id,
-                        self.ui.pac_domain_input.chars().count(),
-                    );
-                }
+        let add_btn_w = crate::widgets::measure_button_width(ui, "添加", false);
+        let mut enter = false;
+        let mut clicked = false;
+        let mut add_state = (&mut self.ui.pac_domain_input, &mut enter, &mut clicked);
+        let response = crate::widgets::responsive_input_row(
+            ui,
+            &mut add_state,
+            None,
+            add_btn_w,
+            160.0,
+            |ui, (input, enter, _), input_width| {
+                let response = crate::widgets::singleline_select_all(
+                    ui,
+                    input,
+                    input_width,
+                    "example.com 或 *.example.com / full:exact.com / geosite:cn",
+                );
+                **enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                response
+            },
+            |ui, (_, _, clicked)| {
+                **clicked = ui.button("添加").clicked();
+            },
+        );
+        if enter || clicked {
+            let added = self.add_pac_domain_for(profile_id, config_json, draft, endpoint);
+            response.request_focus();
+            if !added
+                && !self.ui.pac_domain_input.is_empty()
+                && let Some(state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+            {
+                crate::widgets::select_all_text(
+                    ui.ctx(),
+                    state,
+                    response.id,
+                    self.ui.pac_domain_input.chars().count(),
+                );
             }
-        });
+        }
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -759,21 +779,30 @@ impl App {
 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("筛选");
-            let filter_w = if ui.max_rect().width().is_finite() {
-                (ui.max_rect().width() - 80.0).clamp(140.0, 220.0)
-            } else {
-                210.0
-            };
-            crate::widgets::singleline_select_all(
-                ui,
-                &mut self.ui.pac_domain_filter,
-                filter_w,
-                "按域名搜索",
-            );
-            if !self.ui.pac_domain_filter.is_empty() && ui.button("清除").clicked() {
-                self.ui.pac_domain_filter.clear();
-            }
+            ui.horizontal(|ui| {
+                ui.label("筛选");
+                let max_filter_w = if self.ui.pac_domain_filter.is_empty() {
+                    220.0
+                } else {
+                    180.0
+                };
+                let clear_reserve = if self.ui.pac_domain_filter.is_empty() {
+                    0.0
+                } else {
+                    ui.spacing().item_spacing.x
+                        + crate::widgets::measure_button_width(ui, "清除", false)
+                };
+                let filter_w = (ui.available_width() - clear_reserve).clamp(110.0, max_filter_w);
+                crate::widgets::singleline_select_all(
+                    ui,
+                    &mut self.ui.pac_domain_filter,
+                    filter_w,
+                    "按域名搜索",
+                );
+                if !self.ui.pac_domain_filter.is_empty() && ui.button("清除").clicked() {
+                    self.ui.pac_domain_filter.clear();
+                }
+            });
             for (kind, label) in [
                 (PacDomainFilter::All, "全部"),
                 (PacDomainFilter::DomainAndSub, "含主域"),
@@ -867,7 +896,7 @@ impl App {
         }
 
         let mut remove_index = None;
-        let row_height = 28.0;
+        let row_height = 26.0;
         egui::Frame::new()
             .stroke(egui::Stroke::new(
                 1.0,
@@ -876,53 +905,60 @@ impl App {
             .corner_radius(6.0)
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("pac-domain-list")
-                    .max_height((ui.ctx().content_rect().height() * 0.25).clamp(180.0, 320.0))
-                    .auto_shrink([false, true])
-                    .show_rows(ui, row_height, filtered.len(), |ui, range| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        for (orig_index, domain, kind) in &filtered[range] {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 26.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let mut checked = self.ui.pac_selected_domains.contains(domain);
-                                    if ui.checkbox(&mut checked, "").changed() {
-                                        if checked {
-                                            self.ui.pac_selected_domains.insert(domain.clone());
-                                        } else {
-                                            self.ui.pac_selected_domains.remove(domain);
-                                        }
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if crate::widgets::compact_button(ui, "移除").clicked()
-                                            {
-                                                remove_index = Some(*orig_index);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("pac-domain-list")
+                        .max_height((ui.ctx().content_rect().height() * 0.25).clamp(180.0, 320.0))
+                        .auto_shrink([false, true])
+                        .show_rows(ui, row_height, filtered.len(), |ui, range| {
+                            for (orig_index, domain, kind) in &filtered[range] {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 26.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let mut checked =
+                                            self.ui.pac_selected_domains.contains(domain);
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            if checked {
+                                                self.ui.pac_selected_domains.insert(domain.clone());
+                                            } else {
+                                                self.ui.pac_selected_domains.remove(domain);
                                             }
-                                            ui.label(
-                                                RichText::new(kind_label(*kind)).small().weak(),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(domain).monospace(),
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if crate::widgets::compact_button(ui, "移除")
+                                                    .clicked()
+                                                {
+                                                    remove_index = Some(*orig_index);
+                                                }
+                                                ui.label(
+                                                    RichText::new(kind_label(*kind)).small().weak(),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(domain).monospace(),
+                                                            )
+                                                            .truncate(),
                                                         )
-                                                        .truncate(),
-                                                    )
-                                                    .on_hover_text(domain);
-                                                },
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                        }
-                    });
+                                                        .on_hover_text(domain);
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                });
             });
 
         if let Some(index) = remove_index {
@@ -1157,17 +1193,15 @@ impl App {
                 );
             }
 
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.label("PAC 策略");
-                let combo_w = if ui.max_rect().width().is_finite() {
-                    (ui.max_rect().width() - 96.0).clamp(220.0, 380.0)
-                } else {
-                    280.0
-                };
-                egui::ComboBox::from_id_salt("pac-mode-select")
-                    .width(combo_w)
-                    .selected_text(mode_label(draft.mode))
-                    .show_ui(ui, |ui| {
+                let combo_w = ui.available_width().clamp(160.0, 420.0);
+                crate::widgets::exact_width_combo_box(
+                    ui,
+                    "pac-mode-select",
+                    combo_w,
+                    mode_label(draft.mode),
+                    |ui| {
                         for mode in [
                             PacMode::AutoRules,
                             PacMode::DirectList,
@@ -1193,7 +1227,8 @@ impl App {
                                 changed = false;
                             }
                         }
-                    });
+                    },
+                );
             });
 
             match draft.mode {
@@ -1308,35 +1343,46 @@ impl App {
             }
 
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("测试 URL");
-                let input_w = (ui.available_width() - 134.0).max(120.0);
-                let resp = crate::widgets::singleline_select_all(
-                    ui,
-                    &mut self.ui.pac_test_url,
-                    input_w,
-                    "https://example.com/",
-                );
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can_test = self.ui.connected && !draft.script.trim().is_empty() && !self.busy;
-                if ui
-                    .add_enabled(can_test, egui::Button::new("测试命中结果"))
-                    .clicked()
-                    || (enter && can_test)
-                {
-                    match proxy_pac::normalize_test_url(&self.ui.pac_test_url) {
-                        Ok(url) => {
-                            self.ui.pac_test_url = url.clone();
-                            self.send(Command::TestPac {
-                                script: draft.script.clone(),
-                                url,
-                            });
-                        }
-                        Err(error) => self.message = error.message,
+            let test_btn_w = crate::widgets::measure_button_width(ui, "测试命中结果", false);
+            let can_test = self.ui.connected && !draft.script.trim().is_empty() && !self.busy;
+            let mut enter = false;
+            let mut clicked = false;
+            let mut test_state = (&mut self.ui.pac_test_url, &mut enter, &mut clicked);
+            let resp = crate::widgets::responsive_input_row(
+                ui,
+                &mut test_state,
+                Some("测试 URL"),
+                test_btn_w,
+                160.0,
+                |ui, (url_buf, enter, _), input_w| {
+                    let resp = crate::widgets::singleline_select_all(
+                        ui,
+                        url_buf,
+                        input_w,
+                        "https://example.com/",
+                    );
+                    **enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    resp
+                },
+                |ui, (_, _, clicked)| {
+                    **clicked = ui
+                        .add_enabled(can_test, egui::Button::new("测试命中结果"))
+                        .clicked();
+                },
+            );
+            if clicked || (enter && can_test) {
+                match proxy_pac::normalize_test_url(&self.ui.pac_test_url) {
+                    Ok(url) => {
+                        self.ui.pac_test_url = url.clone();
+                        self.send(Command::TestPac {
+                            script: draft.script.clone(),
+                            url,
+                        });
                     }
-                    crate::widgets::focus_and_select_all(ui.ctx(), &resp, &self.ui.pac_test_url);
+                    Err(error) => self.message = error.message,
                 }
-            });
+                crate::widgets::focus_and_select_all(ui.ctx(), &resp, &self.ui.pac_test_url);
+            }
 
             if let Ok(result) = serde_json::from_str::<serde_json::Value>(&self.ui.pac_test) {
                 let decision = &result["decision"];

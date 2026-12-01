@@ -6464,3 +6464,578 @@ fn bundle_import_roundtrip_encrypted_with_pac_and_ssh_topology() {
             .any(|(f, _)| f.name == "PG" && f.ssh_host_id == new_host_id)
     );
 }
+
+#[test]
+fn form_rows_and_modals_stay_aligned_without_splitting_labels_or_buttons() {
+    let load_cjk_ctx = || {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        for font_path in [
+            "/mnt/c/Windows/Fonts/msyh.ttc",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+        ] {
+            if let Ok(bytes) = std::fs::read(font_path) {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts
+                    .font_data
+                    .insert("cjk".into(), egui::FontData::from_owned(bytes).into());
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push("cjk".into());
+                }
+                ctx.set_fonts(fonts);
+                break;
+            }
+        }
+        ctx
+    };
+
+    let render_at = |app: &mut App, ctx: &egui::Context, w: f32, h: f32| {
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(guided_frame(app, ctx, vec![], w, h));
+        }
+        out.unwrap()
+    };
+
+    let assert_same_row = |rects: &[egui::Rect], label: &str| {
+        let base_y = rects[0].center().y;
+        for r in rects {
+            assert!(
+                (r.center().y - base_y).abs() <= 2.5,
+                "{label}: row y mismatch: {rects:?}"
+            );
+        }
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].right() <= pair[1].left() + 0.5,
+                "{label}: horizontal order/overlap: {rects:?}"
+            );
+        }
+    };
+
+    let modal_overlapping_text =
+        |output: &egui::FullOutput, modal_title: &str| -> Vec<(String, String)> {
+            let start_idx = output
+                .shapes
+                .iter()
+                .position(|s| match &s.shape {
+                    egui::Shape::Text(t) => t.galley.text() == modal_title,
+                    _ => false,
+                })
+                .unwrap_or(0);
+            let modal_output = egui::FullOutput {
+                shapes: output.shapes[start_idx..].to_vec(),
+                ..output.clone()
+            };
+            overlapping_visible_text(&modal_output)
+        };
+
+    let mut contexts = vec![{
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        ctx
+    }];
+    let cjk_ctx = load_cjk_ctx();
+    contexts.push(cjk_ctx);
+
+    for ctx in &contexts {
+        for (w, h) in [(1100.0, 760.0), (900.0, 700.0), (760.0, 500.0)] {
+            // 1. Screenshot 1: Dialog::SshHost (Reuse + Inline Password & PrivateKey)
+            let mut app = app();
+            app.ui.ssh_loaded = true;
+            app.ui.ssh_state = SshState {
+                credentials: vec![SshCredentialSummary {
+                    id: "cred-1".into(),
+                    name: "rangh · 私钥".into(),
+                    username: "rangh".into(),
+                    auth_kind: SshAuthKind::PrivateKey,
+                    has_password: false,
+                    private_key_path: PathBuf::from("keys/id_ed25519"),
+                    has_passphrase: false,
+                }],
+                hosts: vec![SshHost {
+                    id: "host-1".into(),
+                    name: "edge.mulife.vip".into(),
+                    host: "edge.mulife.vip".into(),
+                    port: 1212,
+                    credential_id: "cred-1".into(),
+                    host_key_fingerprint: "SHA256:fp".into(),
+                }],
+                forwards: vec![],
+                runtime: vec![],
+            };
+            app.ui.ssh_host_form = SshHostForm::for_new(&app.ui.ssh_state.credentials, true);
+            app.ui.dialog = Some(Dialog::SshHost);
+            let small_ssh_out = render_at(&mut app, ctx, w, h);
+            assert!(modal_overlapping_text(&small_ssh_out, "新建 SSH 跳板机").is_empty());
+            let out = render_at(&mut app, ctx, w, h.max(700.0));
+            assert!(
+                modal_overlapping_text(&out, "新建 SSH 跳板机").is_empty(),
+                "SshHost Reuse overlap at {w}x{h}: {:?}",
+                modal_overlapping_text(&out, "新建 SSH 跳板机")
+            );
+            let full_w_rect = enclosing_rect(&out, "留空自动使用服务器地址", CONTROL_HEIGHT);
+            let srv_label = text_bounds(&out, "服务器地址");
+            let srv_input = enclosing_rect(
+                &out,
+                "bastion.example.com 或 ops@bastion.corp:2222",
+                CONTROL_HEIGHT,
+            );
+            let ssh_port_label = text_bounds(&out, "SSH 端口");
+            let ssh_port_input = enclosing_rect(&out, "22", CONTROL_HEIGHT);
+            assert_same_row(
+                &[srv_label, srv_input, ssh_port_label, ssh_port_input],
+                "SshHost server+port",
+            );
+            assert!(
+                (ssh_port_input.right() - full_w_rect.right()).abs() <= 3.0,
+                "SshHost port right={} vs full={}",
+                ssh_port_input.right(),
+                full_w_rect.right()
+            );
+
+            let cred_combo = enclosing_rect(&out, "rangh · 私钥 (账号：rangh)", CONTROL_HEIGHT);
+            assert!(
+                (cred_combo.right() - full_w_rect.right()).abs() <= 3.0,
+                "SshHost cred combo right={} vs full={}",
+                cred_combo.right(),
+                full_w_rect.right()
+            );
+
+            let fp_input = enclosing_rect(&out, "SHA256:...", CONTROL_HEIGHT);
+            let probe_btn = enclosing_rect(&out, "探测指纹", CONTROL_HEIGHT);
+            let test_btn = enclosing_rect(&out, "测试连接", CONTROL_HEIGHT);
+            assert_same_row(&[fp_input, probe_btn, test_btn], "SshHost fp+buttons");
+            assert!(
+                (test_btn.right() - full_w_rect.right()).abs() <= 3.0,
+                "SshHost test_btn right={} vs full={}",
+                test_btn.right(),
+                full_w_rect.right()
+            );
+
+            // Inline Password mode & Inline PrivateKey mode
+            app.ui.ssh_host_form.cred_mode = SshHostCredMode::Inline;
+            app.ui.ssh_host_form.inline_auth_kind = SshAuthKind::Password;
+            let out_pw = render_at(&mut app, ctx, w, h.max(760.0));
+            assert!(modal_overlapping_text(&out_pw, "新建 SSH 跳板机").is_empty());
+            let pw_input = enclosing_rect(&out_pw, "仅本机 DPAPI 加密存储，不回显", CONTROL_HEIGHT);
+            assert!(
+                (pw_input.height() - CONTROL_HEIGHT).abs() <= 1.0,
+                "inline password height: {pw_input:?}"
+            );
+
+            app.ui.ssh_host_form.inline_auth_kind = SshAuthKind::PrivateKey;
+            let out_pk = render_at(&mut app, ctx, w, h.max(820.0));
+            assert!(modal_overlapping_text(&out_pk, "新建 SSH 跳板机").is_empty());
+            let pk_input = enclosing_rect(&out_pk, "例如：keys/id_ed25519", CONTROL_HEIGHT);
+            let pass_input = enclosing_rect(&out_pk, "可选", CONTROL_HEIGHT);
+            assert!(
+                (pass_input.height() - CONTROL_HEIGHT).abs() <= 1.0,
+                "passphrase height: {pass_input:?}"
+            );
+            assert!(pk_input.width() >= 140.0);
+
+            // 2. Screenshot 2: Dialog::PortForward (SSH edit mode + Xray mode)
+            app.ui.pf_form = crate::port_forward::PortForwardForm {
+                outbound_is_ssh: true,
+                ssh_host_id: "host-1".into(),
+                target_host: "10.0.1.8".into(),
+                target_port: "8080".into(),
+                listen: "127.0.0.1".into(),
+                local_port: "8010".into(),
+                name: "git-sync".into(),
+                editing_ssh_id: Some("fwd-1".into()),
+                start_now: true,
+                ..Default::default()
+            };
+            app.ui.dialog = Some(Dialog::PortForward);
+            let pf_out = render_at(&mut app, ctx, w, 920.0);
+            assert!(
+                modal_overlapping_text(&pf_out, "编辑端口转发").is_empty(),
+                "PortForward overlap at {w}x920: {:?}",
+                modal_overlapping_text(&pf_out, "编辑端口转发")
+            );
+            let _ = text_bounds(&pf_out, "3. 本机监听范围与端口");
+            let remark_rect = enclosing_rect(&pf_out, "git-sync", CONTROL_HEIGHT);
+            let cmd_input = enclosing_rect(
+                &pf_out,
+                "ssh -L 15432:10.0.1.8:5432 ops@bastion.corp -p 2222",
+                CONTROL_HEIGHT,
+            );
+            let parse_btn = enclosing_rect(&pf_out, "解析填入", CONTROL_HEIGHT);
+            assert_same_row(&[cmd_input, parse_btn], "PF ssh -L");
+
+            let host_combo = enclosing_rect(
+                &pf_out,
+                "edge.mulife.vip (edge.mulife.vip:1212)",
+                CONTROL_HEIGHT,
+            );
+            let new_host_btn = enclosing_rect(&pf_out, "+ 新建跳板机", CONTROL_HEIGHT);
+            assert_same_row(&[host_combo, new_host_btn], "PF ssh host");
+            assert!(
+                (new_host_btn.right() - remark_rect.right()).abs() <= 3.0,
+                "PF new_host_btn right={} vs remark={}",
+                new_host_btn.right(),
+                remark_rect.right()
+            );
+
+            let t_host_label = text_bounds(&pf_out, "目标地址");
+            let t_host_input = enclosing_rect(&pf_out, "10.0.1.8", CONTROL_HEIGHT);
+            let t_port_label = text_bounds(&pf_out, "目标端口");
+            let t_port_input = enclosing_rect(&pf_out, "8080", CONTROL_HEIGHT);
+            assert_same_row(
+                &[t_host_label, t_host_input, t_port_label, t_port_input],
+                "PF target host+port",
+            );
+            assert!(
+                (t_port_input.right() - remark_rect.right()).abs() <= 3.0,
+                "PF target_port right={} vs remark={}",
+                t_port_input.right(),
+                remark_rect.right()
+            );
+
+            let l_ip_label = text_bounds(&pf_out, "监听 IP");
+            let l_ip_input = enclosing_rect_below(
+                &pf_out,
+                "127.0.0.1",
+                text_bounds(&pf_out, "3. 本机监听范围与端口").bottom(),
+                CONTROL_HEIGHT,
+            );
+            let l_port_label = text_bounds(&pf_out, "本机端口");
+            let l_port_input = enclosing_rect(&pf_out, "8010", CONTROL_HEIGHT);
+            let same_port_btn = enclosing_rect(&pf_out, "同目标端口", CONTROL_HEIGHT);
+            assert_same_row(
+                &[
+                    l_ip_label,
+                    l_ip_input,
+                    l_port_label,
+                    l_port_input,
+                    same_port_btn,
+                ],
+                "PF listen+local_port+btn",
+            );
+            assert!(
+                (same_port_btn.right() - remark_rect.right()).abs() <= 3.0,
+                "PF same_port_btn right={} vs remark={}",
+                same_port_btn.right(),
+                remark_rect.right()
+            );
+
+            // Narrow modal check (420x860 & 760x500): labels never separate from their inputs
+            let small_pf = render_at(&mut app, ctx, 760.0, 500.0);
+            assert!(modal_overlapping_text(&small_pf, "编辑端口转发").is_empty());
+            let narrow_pf = render_at(&mut app, ctx, 420.0, 860.0);
+            assert!(modal_overlapping_text(&narrow_pf, "编辑端口转发").is_empty());
+            let n_t_port_label = text_bounds(&narrow_pf, "目标端口");
+            let n_t_port_input = enclosing_rect(&narrow_pf, "8080", CONTROL_HEIGHT);
+            assert!((n_t_port_label.center().y - n_t_port_input.center().y).abs() <= 2.5);
+            let n_l_port_label = text_bounds(&narrow_pf, "本机端口");
+            let n_l_port_input = enclosing_rect(&narrow_pf, "8010", CONTROL_HEIGHT);
+            assert!((n_l_port_label.center().y - n_l_port_input.center().y).abs() <= 2.5);
+
+            // Xray mode
+            app.ui.pf_form.outbound_is_ssh = false;
+            app.ui.pf_form.editing_ssh_id = None;
+            let xray_pf = render_at(&mut app, ctx, w, 920.0);
+            assert!(modal_overlapping_text(&xray_pf, "添加端口转发").is_empty());
+
+            // 3. Share dialog (Bundle passphrase row + NodeLinks row)
+            let mut share_doc: serde_json::Value = serde_json::from_str(&app.editor).unwrap();
+            share_doc["outbounds"].as_array_mut().unwrap().insert(
+                0,
+                serde_json::json!({
+                    "tag": "node-1",
+                    "protocol": "vless",
+                    "settings": {
+                        "vnext": [{
+                            "address": "hk.example.com",
+                            "port": 443,
+                            "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]
+                        }]
+                    },
+                    "streamSettings": {"network": "tcp", "security": "tls"}
+                }),
+            );
+            app.editor = serde_json::to_string_pretty(&share_doc).unwrap();
+            app.open_share_dialog(super::share::ShareTab::Bundle, None);
+            app.ui.share.use_passphrase = true;
+            let share_bundle_out = render_at(&mut app, ctx, w, h.max(700.0));
+            assert!(
+                modal_overlapping_text(&share_bundle_out, "分享 / 导出「工作网络」").is_empty()
+            );
+            let p1_label = text_bounds(&share_bundle_out, "加密口令");
+            let p1_input = enclosing_rect(&share_bundle_out, "输入口令", CONTROL_HEIGHT);
+            let p2_label = text_bounds(&share_bundle_out, "确认口令");
+            let p2_input = enclosing_rect(&share_bundle_out, "再次输入", CONTROL_HEIGHT);
+            let show_cb = text_bounds(&share_bundle_out, "显示口令");
+            if w >= 900.0 {
+                assert_same_row(
+                    &[p1_label, p1_input, p2_label, p2_input, show_cb],
+                    "Share bundle passphrase",
+                );
+            } else {
+                assert!((p1_label.center().y - p1_input.center().y).abs() <= 2.5);
+                assert!((p2_label.center().y - p2_input.center().y).abs() <= 2.5);
+            }
+            app.ui.share.tab = super::share::ShareTab::NodeLinks;
+            let share_nodes_out = render_at(&mut app, ctx, w, h.max(700.0));
+            assert!(modal_overlapping_text(&share_nodes_out, "分享 / 导出「工作网络」").is_empty());
+            let sel_label = text_bounds(&share_nodes_out, "选择节点");
+            let copy_link_btn = enclosing_rect(&share_nodes_out, "复制此节点链接", CONTROL_HEIGHT);
+            assert!((sel_label.center().y - copy_link_btn.center().y).abs() <= 2.5);
+            app.ui.dialog = None;
+
+            // 4. PAC page
+            app.ui.page = Page::Pac;
+            let mut pac_draft = app.pac_draft();
+            pac_draft.mode = proxy_model::PacMode::DirectList;
+            app.save_pac_draft(pac_draft);
+            let pac_out = render_at(&mut app, ctx, w, 1200.0);
+            assert!(overlapping_visible_text(&pac_out).is_empty());
+            let dom_input = enclosing_rect(
+                &pac_out,
+                "example.com 或 *.example.com / full:exact.com / geosite:cn",
+                CONTROL_HEIGHT,
+            );
+            let add_btn = enclosing_rect(&pac_out, "添加", CONTROL_HEIGHT);
+            assert_same_row(&[dom_input, add_btn], "PAC add domain");
+            let test_url_label = text_bounds(&pac_out, "测试 URL");
+            let test_url_input = enclosing_rect(&pac_out, "https://example.com/", CONTROL_HEIGHT);
+            let test_pac_btn = enclosing_rect(&pac_out, "测试命中结果", CONTROL_HEIGHT);
+            assert_same_row(
+                &[test_url_label, test_url_input, test_pac_btn],
+                "PAC test url",
+            );
+
+            // 5. Diagnostics page
+            app.ui.page = Page::Diagnostics;
+            app.ui.probe_adhoc_url.clear();
+            let diag_out = render_at(&mut app, ctx, w, 2400.0);
+            assert!(overlapping_visible_text(&diag_out).is_empty());
+            let adhoc_input = enclosing_rect(
+                &diag_out,
+                proxy_model::DEFAULT_PROXY_PROBE_URL,
+                CONTROL_HEIGHT,
+            );
+            let adhoc_btn = enclosing_rect(&diag_out, "测试此地址", CONTROL_HEIGHT);
+            assert_same_row(&[adhoc_input, adhoc_btn], "Diagnostics adhoc probe");
+            let lat_host_label = text_bounds(&diag_out, "主机");
+            let lat_port_label = text_bounds(&diag_out, "端口");
+            let lat_port_input = enclosing_rect_below(
+                &diag_out,
+                "443",
+                lat_host_label.top() - 20.0,
+                CONTROL_HEIGHT,
+            );
+            let lat_btn = enclosing_rect(&diag_out, "开始探测", CONTROL_HEIGHT);
+            assert_same_row(
+                &[lat_host_label, lat_port_label, lat_port_input, lat_btn],
+                "Diagnostics TCP latency",
+            );
+
+            // 6. Logs page
+            app.ui.page = Page::Logs;
+            let logs_out = render_at(&mut app, ctx, w, h);
+            assert!(overlapping_visible_text(&logs_out).is_empty());
+            let search_label = text_bounds(&logs_out, "搜索");
+            let search_input = enclosing_rect(&logs_out, "搜索消息或请求 ID", CONTROL_HEIGHT);
+            let lvl_combo = enclosing_rect(&logs_out, "全部", CONTROL_HEIGHT);
+            let src_combo = enclosing_rect(&logs_out, "全部来源", CONTROL_HEIGHT);
+            assert_same_row(
+                &[search_label, search_input, lvl_combo, src_combo],
+                "Logs search+filters",
+            );
+
+            // 7. Profiles -> Advanced -> Inbounds
+            app.ui.page = Page::Profiles;
+            app.ui.profile_tab = ProfileTab::Advanced;
+            app.ui.advanced_tab = AdvancedTab::Inbounds;
+            app.ui.inbounds_native = false;
+            let inb_out = render_at(&mut app, ctx, w, 1200.0);
+            assert!(overlapping_visible_text(&inb_out).is_empty());
+            let inb_listen_label = text_bounds(&inb_out, "监听");
+            let inb_listen_input = enclosing_rect(&inb_out, "127.0.0.1", CONTROL_HEIGHT);
+            let inb_port_label = text_bounds(&inb_out, "端口");
+            let inb_port_input = enclosing_rect(&inb_out, "10808", CONTROL_HEIGHT);
+            let inb_del_btn = enclosing_rect_below(
+                &inb_out,
+                "删除",
+                inb_listen_label.top() - 20.0,
+                CONTROL_HEIGHT,
+            );
+            assert_same_row(
+                &[
+                    inb_listen_label,
+                    inb_listen_input,
+                    inb_port_label,
+                    inb_port_input,
+                    inb_del_btn,
+                ],
+                "Profiles guided inbound",
+            );
+
+            // 8. Profiles -> Routing
+            app.ui.profile_tab = ProfileTab::Routing;
+            let route_out = render_at(&mut app, ctx, w, 1200.0);
+            assert!(overlapping_visible_text(&route_out).is_empty());
+            let def_label = text_bounds(&route_out, "默认访问方式");
+            let def_combo = enclosing_rect(&route_out, "node-1 · vless", CONTROL_HEIGHT);
+            assert!((def_label.center().y - def_combo.center().y).abs() <= 2.5);
+            let strat_label = text_bounds(&route_out, "域名解析策略");
+            let strat_combo = enclosing_rect(&route_out, "AsIs", CONTROL_HEIGHT);
+            assert!((strat_label.center().y - strat_combo.center().y).abs() <= 2.5);
+
+            // 9. Settings -> Probe
+            app.ui.page = Page::Settings;
+            app.ui.settings_tab = SettingsTab::Probe;
+            let set_out = render_at(&mut app, ctx, w, 900.0);
+            assert!(overlapping_visible_text(&set_out).is_empty());
+            let int_combo = enclosing_rect(&set_out, "每 30 秒", CONTROL_HEIGHT);
+            let to_combo = enclosing_rect(&set_out, "5 秒", CONTROL_HEIGHT);
+            assert!(
+                (int_combo.left() - to_combo.left()).abs() <= 1.5
+                    && (int_combo.right() - to_combo.right()).abs() <= 1.5,
+                "Settings probe combos not aligned: {int_combo:?} vs {to_combo:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn update_settings_dialog_and_top_bar_render_cleanly() {
+    let render_at = |app: &mut App, ctx: &egui::Context, w: f32, h: f32| {
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(guided_frame(app, ctx, vec![], w, h));
+        }
+        out.unwrap()
+    };
+    let modal_overlapping_text =
+        |output: &egui::FullOutput, modal_title: &str| -> Vec<(String, String)> {
+            let start_idx = output
+                .shapes
+                .iter()
+                .position(|s| match &s.shape {
+                    egui::Shape::Text(t) => t.galley.text() == modal_title,
+                    _ => false,
+                })
+                .unwrap_or(0);
+            let modal_output = egui::FullOutput {
+                shapes: output.shapes[start_idx..].to_vec(),
+                ..output.clone()
+            };
+            overlapping_visible_text(&modal_output)
+        };
+
+    let mut app = app();
+    let sample_release = crate::updater::ReleaseInfo {
+        version: "9.9.9".into(),
+        tag_name: "v9.9.9".into(),
+        prerelease: false,
+        published_at: "2026-12-01T00:00:00Z".into(),
+        body: "## 更新内容\n- 自动更新支持\n- 安全校验升级".into(),
+        html_url: crate::updater::RELEASES_PAGE_URL.into(),
+        asset_name: "proxy-pilot-9.9.9-windows-x64.zip".into(),
+        asset_url: "https://example.invalid/proxy-pilot-9.9.9-windows-x64.zip".into(),
+        asset_size: 4_200_000,
+        sha256sums_url: "https://example.invalid/SHA256SUMS".into(),
+    };
+    let sample_staged = crate::updater::StagedUpdate {
+        info: sample_release.clone(),
+        staged_dir: PathBuf::from("/tmp/staged-test"),
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        staged_files: Default::default(),
+    };
+    let version_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+
+    for (w, h) in [(1100.0, 760.0), (760.0, 500.0)] {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        app.ui.onboarding = false;
+        app.ui.page = Page::Settings;
+        app.ui.settings_tab = SettingsTab::Update;
+
+        // 1. Idle
+        app.ui.dialog = None;
+        app.ui.update.phase = UpdatePhase::Idle;
+        app.ui.update.available = None;
+        app.ui.update.staged = None;
+        app.ui.update.error = None;
+        let out_idle = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_idle).is_empty());
+
+        // 2. Available + Top bar badge ("有新版本")
+        app.ui.update.phase = UpdatePhase::Available;
+        app.ui.update.available = Some(sample_release.clone());
+        let out_avail = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_avail).is_empty());
+        let ver_rect = text_bounds(&out_avail, &version_text);
+        let badge_rect = text_bounds(&out_avail, "有新版本");
+        assert!(
+            ver_rect.right() > w - 48.0,
+            "version label shifted from top-right at {w}x{h}: {ver_rect:?}"
+        );
+        assert!(
+            badge_rect.right() < ver_rect.left() && badge_rect.top() < 48.0,
+            "update badge should sit cleanly to the left of version label at {w}x{h}: badge={badge_rect:?}, ver={ver_rect:?}"
+        );
+
+        // 3. Available Dialog
+        app.ui.dialog = Some(Dialog::AppUpdate);
+        let out_dlg_avail = render_at(&mut app, &ctx, w, h);
+        assert!(modal_overlapping_text(&out_dlg_avail, "Proxy Pilot 更新").is_empty());
+
+        // 4. Downloading (Settings + Dialog)
+        app.ui.dialog = None;
+        app.ui.update.phase = UpdatePhase::Downloading;
+        app.ui.update.downloaded_bytes = 2_100_000;
+        app.ui.update.total_bytes = Some(4_200_000);
+        let out_dl = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_dl).is_empty());
+        app.ui.dialog = Some(Dialog::AppUpdate);
+        let out_dlg_dl = render_at(&mut app, &ctx, w, h);
+        assert!(modal_overlapping_text(&out_dlg_dl, "Proxy Pilot 更新").is_empty());
+
+        // 5. ReadyToInstall + Top bar badge ("重启更新") + Dialog
+        app.ui.dialog = None;
+        app.ui.update.phase = UpdatePhase::ReadyToInstall;
+        app.ui.update.staged = Some(sample_staged.clone());
+        let out_ready = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_ready).is_empty());
+        let ver_rect2 = text_bounds(&out_ready, &version_text);
+        let ready_badge = text_bounds(&out_ready, "重启更新");
+        assert!(ver_rect2.right() > w - 48.0);
+        assert!(ready_badge.right() < ver_rect2.left());
+        app.ui.dialog = Some(Dialog::AppUpdate);
+        let out_dlg_ready = render_at(&mut app, &ctx, w, h);
+        assert!(modal_overlapping_text(&out_dlg_ready, "Proxy Pilot 更新").is_empty());
+
+        // 6. Error (Settings + Dialog)
+        app.ui.dialog = None;
+        app.ui.update.phase = UpdatePhase::Error;
+        app.ui.update.staged = None;
+        app.ui.update.error = Some("HTTPS 请求超时，请检查代理或网络后重试。".into());
+        let out_err = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_err).is_empty());
+        app.ui.dialog = Some(Dialog::AppUpdate);
+        let out_dlg_err = render_at(&mut app, &ctx, w, h);
+        assert!(modal_overlapping_text(&out_dlg_err, "Proxy Pilot 更新").is_empty());
+
+        // 7. Overview post-update banners (success + rollback)
+        app.ui.dialog = None;
+        app.ui.page = Page::Overview;
+        app.ui.update.last_result_banner =
+            Some((true, "已成功从 v0.1.0 更新到 v0.1.1-rc.52。".into()));
+        let out_ov_ok = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_ov_ok).is_empty());
+        let _ = text_bounds(&out_ov_ok, "更新完成");
+
+        app.ui.update.last_result_banner = Some((
+            false,
+            "未能更新到 v0.1.1-rc.53（文件占用），已自动回滚到 v0.1.1-rc.52。".into(),
+        ));
+        let out_ov_rb = render_at(&mut app, &ctx, w, h);
+        assert!(overlapping_visible_text(&out_ov_rb).is_empty());
+        let _ = text_bounds(&out_ov_rb, "更新回滚");
+    }
+}

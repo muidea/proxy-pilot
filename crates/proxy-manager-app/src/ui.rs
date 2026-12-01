@@ -70,6 +70,7 @@ enum SettingsTab {
     Probe,
     Appearance,
     Storage,
+    Update,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PacDomainFilter {
@@ -228,6 +229,29 @@ pub(super) enum Dialog {
     SshCredential,
     SshHost,
     Share,
+    AppUpdate,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    ReadyToInstall,
+    Error,
+}
+#[derive(Default)]
+pub(super) struct UpdateUiState {
+    pub(super) phase: UpdatePhase,
+    pub(super) latest_checked: Option<String>,
+    pub(super) available: Option<crate::updater::ReleaseInfo>,
+    pub(super) staged: Option<crate::updater::StagedUpdate>,
+    pub(super) downloaded_bytes: u64,
+    pub(super) total_bytes: Option<u64>,
+    pub(super) error: Option<String>,
+    pub(super) last_result_banner: Option<(bool, String)>,
 }
 #[derive(Clone)]
 pub(super) struct HistoryPreview {
@@ -373,6 +397,7 @@ pub(super) struct UiState {
     pub(super) share: share::ShareDialogState,
     pub(super) bundle_import: share::BundleImportState,
     pub(super) pending_followups: std::collections::VecDeque<Command>,
+    pub(super) update: UpdateUiState,
 }
 impl Default for UiState {
     fn default() -> Self {
@@ -491,6 +516,7 @@ impl Default for UiState {
             share: Default::default(),
             bundle_import: Default::default(),
             pending_followups: Default::default(),
+            update: Default::default(),
         }
     }
 }

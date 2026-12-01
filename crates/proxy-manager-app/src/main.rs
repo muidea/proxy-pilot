@@ -10,12 +10,30 @@ mod preferences;
 mod single_instance;
 #[cfg(windows)]
 mod tray;
+mod updater;
 mod wakeup;
 mod widgets;
 mod workspace;
 
+fn apply_update_arg() -> Option<std::path::PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--apply-update" {
+            return args.next().map(std::path::PathBuf::from);
+        }
+    }
+    None
+}
+
 fn main() -> eframe::Result {
     proxy_runtime::init_local_offset();
+    if let Some(plan_path) = apply_update_arg() {
+        if let Err(e) = updater::apply_update_from_plan(&plan_path) {
+            eprintln!("Apply update failed: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let root = proxy_supervisor::ipc::data_arg().expect("Valid data directory");
     std::fs::create_dir_all(&root).expect("Writable data directory");
     let root = std::fs::canonicalize(root).expect("Data directory");

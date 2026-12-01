@@ -371,12 +371,13 @@ impl App {
             } else {
                 "端口转发".into()
             };
-            if ui.available_width() >= 750.0 {
+            let listeners = self.compatible_http_listeners();
+            let inline_min = if listeners.len() > 1 { 830.0 } else { 750.0 };
+            if ui.available_width() >= inline_min {
                 let mut next_tab = self.ui.profile_tab;
                 let before = (self.mode, self.http_tag.clone());
                 let mut next_mode = self.mode;
                 let mut next_http = self.http_tag.clone();
-                let listeners = self.compatible_http_listeners();
                 if matches!(next_mode, ProxyMode::Global | ProxyMode::Pac)
                     && !listeners.iter().any(|(tag, _)| tag == &next_http)
                     && let Some((first, _)) = listeners.first()
@@ -851,14 +852,23 @@ impl App {
                             ui.label("请先在原始 JSON 中修正语法。");
                         }
                         ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Core 日志输出级别（log.loglevel）");
-                            self.core_log_level_picker(
-                                ui,
-                                enabled && self.ui.number_inputs.is_empty(),
-                                "profile-core-loglevel",
-                            );
-                        });
+                        let log_label = "Core 日志输出级别（log.loglevel）";
+                        let log_label_w = crate::widgets::measure_label_width(ui, log_label);
+                        let log_enabled = enabled && self.ui.number_inputs.is_empty();
+                        if ui.available_width() >= log_label_w + ui.spacing().item_spacing.x + 190.0
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label(log_label);
+                                self.core_log_level_picker(
+                                    ui,
+                                    log_enabled,
+                                    "profile-core-loglevel",
+                                );
+                            });
+                        } else {
+                            ui.label(log_label);
+                            self.core_log_level_picker(ui, log_enabled, "profile-core-loglevel");
+                        }
                         if ui
                             .checkbox(
                                 &mut self.ui.allow_dynamic,
@@ -2467,45 +2477,62 @@ impl App {
                                     );
                                 }
                             });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("监听");
-                                let mut listen_str = inbound
-                                    .get("listen")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("127.0.0.1")
-                                    .to_owned();
-                                if ui
-                                    .add_enabled(
-                                        enabled,
-                                        crate::widgets::singleline(&mut listen_str, 130.0),
-                                    )
-                                    .changed()
-                                {
-                                    inbound["listen"] = serde_json::json!(listen_str.trim());
-                                    changed = true;
-                                }
-                                ui.label("端口");
-                                let mut port_str = inbound
-                                    .get("port")
-                                    .and_then(|v| v.as_u64())
-                                    .map(|p| p.to_string())
-                                    .unwrap_or_default();
-                                if ui
-                                    .add_enabled(
-                                        enabled,
-                                        crate::widgets::singleline(&mut port_str, 90.0),
-                                    )
-                                    .changed()
-                                    && let Ok(port_num) = port_str.trim().parse::<u16>()
-                                    && port_num > 0
-                                {
-                                    inbound["port"] = serde_json::json!(port_num);
-                                    changed = true;
-                                }
-                                if ui.add_enabled(enabled, egui::Button::new("删除")).clicked() {
-                                    remove_idx = Some(index);
-                                }
-                            });
+                            let port_w = 90.0;
+                            let gap = ui.spacing().item_spacing.x;
+                            let trail_w = crate::widgets::measure_label_width(ui, "端口")
+                                + gap
+                                + port_w
+                                + gap
+                                + crate::widgets::measure_button_width(ui, "删除", false);
+                            let mut listen_str = inbound
+                                .get("listen")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("127.0.0.1")
+                                .to_owned();
+                            let mut port_str = inbound
+                                .get("port")
+                                .and_then(|v| v.as_u64())
+                                .map(|p| p.to_string())
+                                .unwrap_or_default();
+                            let mut row_state = (inbound, &mut changed, &mut remove_idx);
+                            crate::widgets::responsive_input_row(
+                                ui,
+                                &mut row_state,
+                                Some("监听"),
+                                trail_w,
+                                120.0,
+                                |ui, (inbound, changed, _), listen_w| {
+                                    if ui
+                                        .add_enabled(
+                                            enabled,
+                                            crate::widgets::singleline(&mut listen_str, listen_w),
+                                        )
+                                        .changed()
+                                    {
+                                        inbound["listen"] = serde_json::json!(listen_str.trim());
+                                        **changed = true;
+                                    }
+                                },
+                                |ui, (inbound, changed, remove_idx)| {
+                                    ui.label("端口");
+                                    if ui
+                                        .add_enabled(
+                                            enabled,
+                                            crate::widgets::singleline(&mut port_str, port_w),
+                                        )
+                                        .changed()
+                                        && let Ok(port_num) = port_str.trim().parse::<u16>()
+                                        && port_num > 0
+                                    {
+                                        inbound["port"] = serde_json::json!(port_num);
+                                        **changed = true;
+                                    }
+                                    if ui.add_enabled(enabled, egui::Button::new("删除")).clicked()
+                                    {
+                                        **remove_idx = Some(index);
+                                    }
+                                },
+                            );
                         },
                     );
                     ui.add_space(6.0);
@@ -2576,19 +2603,22 @@ fn render_proxy_draft_controls(
                 .find(|(tag, _)| tag == http_tag)
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| "请选择本地 HTTP 入口".into());
-            let combo_w = if ui.max_rect().width().is_finite() {
-                (ui.max_rect().width() - 24.0).clamp(130.0, 210.0)
+            let combo_w = if rtl {
+                180.0
             } else {
-                190.0
+                ui.available_width().clamp(140.0, 210.0)
             };
-            egui::ComboBox::from_id_salt("proxy-http-listener")
-                .width(combo_w)
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
+            crate::widgets::exact_width_combo_box(
+                ui,
+                "proxy-http-listener",
+                combo_w,
+                selected,
+                |ui| {
                     for (tag, label) in listeners {
                         ui.selectable_value(http_tag, tag.clone(), label);
                     }
-                });
+                },
+            );
         } else if let Some((_, label)) = listeners.first() {
             crate::widgets::badge(
                 ui,
@@ -2622,7 +2652,7 @@ fn render_proxy_draft_controls(
             ui.label(RichText::new("代理：").small().weak());
         });
     } else {
-        ui.label(RichText::new("代理方式：").small().weak());
+        ui.label(RichText::new("代理：").small().weak());
         render_modes(ui);
         render_http(ui);
     }
